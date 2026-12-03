@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "poker-tui"
+version = "1.0.0"
+description = "Texas Hold'em in your terminal: mouse, keyboard, and commands, against bots or friends online"
+requires-python = ">=3.9"
+dependencies = [
+    "textual>=8.2,<9",
+    # websockets.connect must be the asyncio implementation (14+).
+    "websockets>=14",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-asyncio"]
+
+[project.scripts]
+poker = "poker_app.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["poker_app*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

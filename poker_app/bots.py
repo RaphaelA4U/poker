@@ -173,3 +173,12 @@ def _postflop(table, player, legal, n_opp, level, rng) -> tuple[str, int]:
     if level == "hard" and rng.random() < bluff / 2 and to_call <= pot * 0.4:
         return _raise_or_call(legal, legal["current_bet"] + int((pot + to_call) * 0.75))
     return ("fold", 0)
+
+
+def play(table, idx: int, level: str = "medium") -> None:
+    """Let the bot in seat `idx` act, with the table's own bot generator so a
+    seeded match plays out the same every time (the UI, the review and
+    `poker --verify` all go through here)."""
+    kind, amount = decide(table, idx, level, rng=table.bot_rng)
+    if not table.act(idx, kind, amount):
+        table.act(idx, "call") or table.act(idx, "fold")

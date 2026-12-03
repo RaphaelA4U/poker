@@ -32,18 +32,22 @@ from textual.message import Message
 from textual.reactive import reactive
 from textual.screen import Screen
 from textual.widget import Widget
+from textual.css.query import NoMatches
 from textual.widgets import Input, RichLog, Static
 
 from .. import __version__, net
-from ..bots import LEVEL_INFO, LEVEL_LABELS, LEVELS, bot_names, decide
+from ..bots import LEVEL_INFO, LEVEL_LABELS, LEVELS
+from ..bots import play as bot_play
 from ..cards import HIDDEN, describe
 from ..config import (
     BLIND_SPEEDS,
     SPEEDS,
     STACKS,
     TABLE_SIZES,
+    append_history,
     clear_saved_game,
     load_game_snapshot,
+    load_history,
     load_online_snapshot,
     load_settings,
     record_match,
@@ -53,14 +57,19 @@ from ..config import (
     stats_summary,
 )
 from ..game import Player, Table, ordinal
+from .. import match as M
+from ..match import PLAYER_COLOR_POOL, new_table
 from ..update import REPO_DIR, check_and_update
+from . import fireworks as fx
+from .fireworks import FX_DT, Fireworks
 
 ACCENT = "#875fff"   # Claude-style purple, leaning slightly blue
 RED = "#ff5f5f"      # hearts and diamonds
-GOOD = "#7bd88f"
-PLAYER_COLOR_POOL = ["#4dd0e1", "#ff9e3d", "#7bd88f", "#ff6e9c", "#e6c85a", "#9aa7ff"]
+GOOD = "#4dd0e1"     # cyan: a win, as in the other games
+HINT = "#ff9e3d"     # orange: a hint
 SUIT = {"s": "♠", "h": "♥", "d": "♦", "c": "♣"}
 SEAT_W = 25
+LABEL_W = 15   # the menu's label column: "Win animation" plus room, one constant for width and drawing
 OFFLINE_GRACE = 20.0  # seconds a disconnected player gets before check/fold
 
 LOGO = r"""
@@ -170,7 +179,7 @@ def _tags(view: dict, idx: int) -> str:
 def _status(view: dict, idx: int, me: bool = False) -> Text:
     p = view["players"][idx]
     if p.get("out"):
-        return Text(f"out · {ordinal(p['place'])} place" if p.get("place") else "out", "dim")
+        return Text(f"out, {ordinal(p['place'])} place" if p.get("place") else "out", "dim")
     if p.get("won"):
         return Text(f"won {p['won']:,}", f"bold {GOOD}")
     if p.get("all_in"):
@@ -211,37 +220,94 @@ def seat_block(view: dict, idx: int) -> list[Text]:
     return [_fit(line, SEAT_W) for line in [head] + body + [foot]]
 
 
-def render_table(view: dict, width: int) -> Text:
+def inline_card(card: str) -> Text:
+    """A card in one cell pair, for the compact table: "K♦" or "░░"."""
+    if card == HIDDEN:
+        return Text("░░", "dim")
+    return Text(_rank(card) + SUIT[card[1]], _card_style(card))
+
+
+def seat_compact(view: dict, idx: int) -> list[Text]:
+    """A seat in two lines, for terminals without room for the card art."""
+    p = view["players"][idx]
+    full = seat_block(view, idx)
+    head = full[0]
+    line = Text("  ", no_wrap=True)
+    if p.get("out"):
+        line.append_text(_status(view, idx))
+        return [head, _fit(line, SEAT_W)]
+    for k, card in enumerate(p["cards"] or []):
+        if k:
+            line.append(" ")
+        line.append_text(inline_card(card))
+    if not p["cards"]:
+        line.append("     ")
+    line.append(f"  {p['chips']:,}", "bold")
+    status = _status(view, idx)
+    if p.get("bet"):
+        line.append(f" bet {p['bet']:,}")
+    elif status.plain:
+        line.append(" ")
+        line.append_text(status)
+    return [head, _fit(line, SEAT_W)]
+
+
+def merged_results(view: dict) -> list[Text]:
+    """One line per winner and hand: a main pot and a side pot for the same
+    player are one win of their total, not two lines."""
+    players = view["players"]
+    merged: dict = {}
+    for r in view.get("results") or []:
+        key = (tuple(r["winners"]), r.get("hand") or "")
+        entry = merged.setdefault(key, [0, 0])
+        entry[0] += r["amount"]
+        entry[1] += 1
+    out = []
+    for (winners, hand), (amount, pots) in merged.items():
+        names = " and ".join(players[i]["name"] for i in winners)
+        verb = "split" if len(winners) > 1 else "wins"
+        text = f"   {names} {verb} {amount:,}"
+        if pots > 1:
+            text += f" ({pots} pots)"
+        if hand:
+            text += f" with {hand}"
+        out.append(Text(text, f"bold {GOOD}"))
+    return out
+
+
+def render_table(view: dict, width: int, compact: bool = False) -> Text:
     players = view["players"]
     n = len(players)
     me = view.get("you")
     order = [(me + 1 + k) % n for k in range(n - 1)] if me is not None else list(range(n))
-    blocks = [seat_block(view, i) for i in order]
-    per_row = max(1, (max(width, SEAT_W) + 1) // (SEAT_W + 1))
+    blocks = [(seat_compact if compact else seat_block)(view, i) for i in order]
+    fits = max(1, (max(width, SEAT_W) + 1) // (SEAT_W + 1))
+    rows = -(-len(blocks) // fits)
+    per_row = -(-len(blocks) // rows) if blocks else 1   # 5 seats: 3 + 2, not 4 + 1
     lines: list[Text] = []
     for start in range(0, len(blocks), per_row):
+        if start and not compact:
+            lines.append(Text(""))
         lines += hjoin(blocks[start:start + per_row], gap=1)
     lines.append(Text(""))
 
     board = list(view.get("board") or [])
-    slots = [big_card(c) for c in board] + [big_card(None)] * (5 - len(board))
     street = view.get("street", "idle")
     info = [
-        Text(""),
         Text(f"Pot  {view.get('pot', 0):,}", "bold") if view.get("pot") else Text(""),
         Text("" if street == "idle" else street.capitalize(), "dim"),
     ]
-    lines += hjoin([[Text("  ")] * 5] + slots + [[Text(" ")] * 5, info], gap=1)
+    if compact:
+        slots = [small_card(c) for c in board] + [
+            [Text(". . .", "dim"), Text("     "), Text("' ' '", "dim")]] * (5 - len(board))
+        lines += hjoin([[Text(" ")] * 3] + slots + [[Text(" ")] * 3, info + [Text("")]], gap=1)
+    else:
+        slots = [big_card(c) for c in board] + [big_card(None)] * (5 - len(board))
+        lines += hjoin([[Text("  ")] * 5] + slots + [[Text(" ")] * 5, [Text("")] + info], gap=1)
 
-    result_lines = []
-    for r in view.get("results") or []:
-        names = " and ".join(players[i]["name"] for i in r["winners"])
-        verb = "split" if len(r["winners"]) > 1 else "wins"
-        text = f"   {names} {verb} {r['amount']:,}"
-        if r.get("hand"):
-            text += f" with {r['hand']}"
-        result_lines.append(Text(text, f"bold {GOOD}"))
-    lines += result_lines[:3] + [Text("")] * (3 - min(3, len(result_lines)))
+    result_lines = merged_results(view)
+    room = 2 if compact else 3
+    lines += result_lines[:room] + [Text("")] * (room - min(room, len(result_lines)))
 
     if me is not None:
         p = players[me]
@@ -253,24 +319,36 @@ def render_table(view: dict, width: int) -> Text:
         tags = _tags(view, me)
         if tags:
             head.append(f"  {tags}", "bold")
+        card = small_card if compact else big_card
+        empty = (lambda: [Text(". . .", "dim"), Text("     "), Text("' ' '", "dim")]) if compact \
+            else (lambda: big_card(None))
         if p.get("out"):
-            cards = hjoin([big_card(None), big_card(None)], gap=1)
+            cards = hjoin([empty(), empty()], gap=1)
             holding = ""
         else:
             hole = p["cards"] or []
             cards = hjoin(
-                [big_card(c, dim=bool(p.get("folded"))) for c in hole] or [big_card(None)] * 2,
+                [card(c, dim=bool(p.get("folded"))) for c in hole] or [empty(), empty()],
                 gap=1,
             )
             holding = describe(hole, board) if hole and not p.get("folded") else ""
-        side = [
-            head,
-            Text(f"  Chips  {p['chips']:,}", "bold"),
-            Text(f"  Bet    {p['bet']:,}" if p.get("bet") else ""),
-            Text(f"  You have {holding}" if holding else "", "dim"),
-            Text("  ") + _status(view, me, me=True),
-        ]
-        lines += hjoin([[Text("  ")] * 5, cards, side], gap=1)
+        chips = Text(f"  Chips  {p['chips']:,}", "bold")
+        if compact:
+            if p.get("bet"):
+                chips.append(f"   Bet {p['bet']:,}", "")
+            status = _status(view, me, me=True)
+            side = [head, chips, Text(f"  {holding}", "dim") if holding and not status.plain
+                    else Text("  ") + status]
+            lines += hjoin([[Text(" ")] * 3, cards, side], gap=1)
+        else:
+            side = [
+                head,
+                chips,
+                Text(f"  Bet    {p['bet']:,}" if p.get("bet") else ""),
+                Text(f"  You have {holding}" if holding else "", "dim"),
+                Text("  ") + _status(view, me, me=True),
+            ]
+            lines += hjoin([[Text("  ")] * 5, cards, side], gap=1)
     out = Text(no_wrap=True)
     for line in lines:
         out.append_text(line)
@@ -344,7 +422,7 @@ class AsciiMenu(Widget, can_focus=True):
         for item in self.items:
             if item.kind == "choice":
                 widest = max((len(lbl) for lbl, _ in item.choices), default=0)
-                width = max(width, 2 + 12 + 2 + widest + 2)
+                width = max(width, 2 + LABEL_W + 2 + widest + 2)
             else:
                 width = max(width, 2 + len(item.label))
         return width + 1
@@ -373,7 +451,7 @@ class AsciiMenu(Widget, can_focus=True):
             style = f"bold {ACCENT}" if selected else ("bold" if hovered else "")
             out.append("> " if selected else "  ", style=f"bold {ACCENT}" if selected else "")
             if item.kind == "choice":
-                out.append(f"{item.label:<12}", style=style)
+                out.append(f"{item.label:<{LABEL_W}}", style=style)
                 out.append("< ", style="dim")
                 out.append(item.value_label, style=style if selected or hovered else "")
                 out.append(" >", style="dim")
@@ -531,6 +609,8 @@ HELP_TEXT = f"""[b]POKER v{__version__}[/b]  No-Limit Texas Hold'em
   r            bet or raise: choose the amount, then enter
   a            all-in (confirm with enter)
   space/enter  deal on right away, instead of waiting out the pause
+  h            a hint: your win chance, the price of a call, what to do
+  v            review the match so far, decision by decision
 
 [b]Choosing an amount[/b]
   left/right   one big blind less or more
@@ -539,9 +619,14 @@ HELP_TEXT = f"""[b]POKER v{__version__}[/b]  No-Limit Texas Hold'em
   enter        confirm     esc  cancel
 
 [b]Commands[/b] (press /)
-  /fold /check /call /raise 250 /allin
+  /fold /check /call /raise 250 /allin /hint /review
   /speed slow|normal|fast|instant
   /help /rules /stats /version /update /restart /menu /quit
+
+[b]Match numbers[/b]
+  Every match has a number (the status bar shows it). poker --seed N with
+  the same settings deals exactly the same match, bots included. Every
+  match is kept in ~/.config/poker/games.jsonl, so it can be reviewed.
 
 [b]Online[/b]
   Host a match from the menu and share the 6-letter room code; friends
@@ -608,7 +693,9 @@ MENU_INFO = {
     "whatsnew": "The changelog.",
     "help": "Keys, commands and how online play works.",
     "rules": "Texas Hold'em explained in one page.",
-    "stats": "Your matches so far.",
+    "stats": "Your matches so far: wins, places and streaks.",
+    "review": "Every decision of your last match, with your win chance and tips.",
+    "fireworks": "Fireworks when you win a match. Any key skips them.",
     "quit": "Quit poker.",
 }
 
@@ -632,34 +719,6 @@ def changelog_text() -> str:
 # ---------------------------------------------------------------------------
 # Building a table
 # ---------------------------------------------------------------------------
-
-
-def new_table(
-    host_name: str,
-    settings: dict,
-    remotes: Optional[list] = None,
-    host_color: str = "",
-    seed: Optional[int] = None,
-) -> Table:
-    """A fresh table: the host in seat 0, then the joined people, then bots
-    until the table is full (always at least one opponent)."""
-    remotes = remotes or []
-    stack = int(settings.get("stack", 1500))
-    rng = random.Random(seed) if seed is not None else random
-    players = [Player(host_name, stack, color=host_color)]
-    pool = [c for c in PLAYER_COLOR_POOL if c != host_color]
-    for name, color in remotes:
-        players.append(Player(name, stack, color=color or pool[(len(players) - 1) % len(pool)]))
-    size = max(2, min(6, int(settings.get("table_size", 6))))
-    n_bots = max(size - len(players), 1 if len(players) < 2 else 0)
-    difficulty = str(settings.get("difficulty", "medium"))
-    names = bot_names(n_bots, taken={p.name for p in players}, rng=rng)
-    for name in names:
-        level = rng.choice(LEVELS) if difficulty not in LEVELS else difficulty
-        color = pool[(len(players) - 1) % len(pool)]
-        players.append(Player(name, stack, is_bot=True, level=level, color=color))
-    hands = BLIND_SPEEDS.get(str(settings.get("blinds", "normal")), 8)
-    return Table(players[:6], hands_per_level=hands, seed=seed)
 
 
 # ---------------------------------------------------------------------------
@@ -693,14 +752,17 @@ class MenuScreen(Screen):
             MenuItem("stack", "Chips", "choice", stacks, _index(stacks, settings.get("stack"), 1)),
             MenuItem("blinds", "Blinds", "choice", blinds, _index(blinds, settings.get("blinds"), 1)),
             MenuItem("speed", "Speed", "choice", speeds, _index(speeds, settings.get("speed"), 1)),
+            MenuItem("fireworks", "Win animation", "choice", [("on", True), ("off", False)],
+                     0 if settings.get("fireworks", True) else 1),
             MenuItem("host", "Host online game"),
             MenuItem("join", "Join online game"),
             MenuItem("resume-host", "Resume hosting"),
             MenuItem("rejoin", "Rejoin online game"),
             MenuItem("rules", "How to play"),
-            MenuItem("help", "Help"),
-            MenuItem("stats", "Statistics"),
             MenuItem("whatsnew", "What's new"),
+            MenuItem("help", "Help"),
+            MenuItem("review", "Review last match"),
+            MenuItem("stats", "Statistics"),
             MenuItem("quit", "Quit"),
         ]
         art = Text(no_wrap=True)
@@ -754,6 +816,7 @@ class MenuScreen(Screen):
         online = load_online_snapshot()
         menu.set_visible("resume-host", bool(online) and not online.get("finished"))
         menu.set_visible("rejoin", bool(load_settings().get("last_online")))
+        menu.set_visible("review", any(r.get("log") and not r.get("online") for r in load_history()))
 
     def _update_info(self) -> None:
         item = self.query_one(AsciiMenu).current_item()
@@ -772,7 +835,7 @@ class MenuScreen(Screen):
     @on(AsciiMenu.Changed)
     def _changed(self, event: AsciiMenu.Changed) -> None:
         key = {"seats": "table_size", "difficulty": "difficulty", "stack": "stack",
-               "blinds": "blinds", "speed": "speed"}.get(event.item_id)
+               "blinds": "blinds", "speed": "speed", "fireworks": "fireworks"}.get(event.item_id)
         if key:
             settings = load_settings()
             settings[key] = event.value
@@ -799,6 +862,8 @@ class MenuScreen(Screen):
             app.push_screen(JoinLobbyScreen(prefill=str(last.get("target", "")), auto=True))
         elif item == "whatsnew":
             app.push_screen(TextPage("What's new", changelog_text()))
+        elif item == "review":
+            app.show_review()
         elif item == "help":
             app.push_screen(TextPage("Help", HELP_TEXT))
         elif item == "rules":
@@ -827,7 +892,8 @@ class MenuScreen(Screen):
 # The game screen: draws a view, collects the player's action
 # ---------------------------------------------------------------------------
 
-FOOTER = [("/ cmd", "cmd"), ("? help", "help"), ("esc menu", "menu"), ("ctrl+q quit", "quit")]
+FOOTER = [("h hint", "hint"), ("v review", "review"), ("/ cmd", "cmd"), ("? help", "help"),
+          ("esc menu", "menu"), ("ctrl+q quit", "quit")]
 
 
 class GameScreen(Screen):
@@ -856,6 +922,8 @@ class GameScreen(Screen):
         Binding("question_mark,f1", "help", show=False),
         Binding("n", "new_match", show=False),
         Binding("m", "menu_key", show=False),
+        Binding("h", "hint", show=False),
+        Binding("v", "review", show=False),
         Binding("ctrl+q", "quit_app", show=False),
     ]
 
@@ -866,6 +934,8 @@ class GameScreen(Screen):
         self._recorded = False
         self._note = ""
         self._ready = False
+        self._hints = 0
+        self._fx_timer = None
 
     def compose(self) -> ComposeResult:
         yield Static("", id="statusbar", markup=True)
@@ -877,10 +947,87 @@ class GameScreen(Screen):
         yield ActionBar([], id="actions")
         yield Input(placeholder="command, e.g. /raise 250 or /help", id="command")
         yield ActionBar(FOOTER, id="footer-keys")
+        yield Fireworks(id="fireworks")
 
     def on_mount(self) -> None:
         self.query_one("#command", Input).display = False
         self._ready = True
+
+    def match_seed(self) -> Optional[int]:
+        return None
+
+    # -- hints, the review, the history --------------------------------------
+
+    def action_hint(self) -> None:
+        view, legal, me = self.view, self.legal, self.me
+        if not legal or me is None:
+            self.log_write(f"[{HINT}]A hint is for your turn.[/]")
+            return
+        p = view["players"][me]
+        in_hand = sum(1 for i, q in enumerate(view["players"])
+                      if i != me and q.get("cards") and not q.get("folded"))
+        a = M.advice(p["cards"], view.get("board") or [], in_hand, legal, view.get("street", ""))
+        self._hints += 1
+        self.log_write(f"[{HINT}]Hint: {M.hint_text(a)}[/]")
+        self.refresh_view()
+
+    def review_record(self) -> Optional[dict]:
+        """The record of this match so far, for `v` (None when this device
+        does not run the table)."""
+        return None
+
+    def action_review(self) -> None:
+        record = self.review_record()
+        if record is None:
+            self.log_write("[dim]The review is for matches on this device; the host has the cards.[/dim]")
+            return
+        app = self.app
+        assert isinstance(app, PokerApp)
+        app.show_review(record)
+
+    def history_record(self) -> Optional[dict]:
+        return None
+
+    # -- win fireworks -------------------------------------------------------
+
+    def _celebrate(self, detail: str) -> None:
+        if not load_settings().get("fireworks", True):
+            return
+        self.call_after_refresh(self._start_fireworks, detail)
+
+    def _start_fireworks(self, detail: str) -> None:
+        if not self.is_mounted or self._fx_timer is not None or self.app.screen is not self:
+            return
+        try:
+            backdrop = self._compositor.render_strips()
+        except Exception:  # noqa: BLE001 - the show works on a blank backdrop too
+            backdrop = []
+        fx.ACCENT = ACCENT
+        self.query_one(Fireworks).start(detail, backdrop)
+        self._fx_timer = self.set_interval(FX_DT, self._fx_step)
+
+    def _fx_step(self) -> None:
+        if not self.query_one(Fireworks).step():
+            self.stop_fireworks()
+
+    def stop_fireworks(self) -> None:
+        if self._fx_timer is not None:
+            self._fx_timer.stop()
+        self._fx_timer = None
+        try:
+            self.query_one(Fireworks).stop()
+        except NoMatches:
+            pass
+
+    @on(Fireworks.Skip)
+    def _skip_fx(self, _: Fireworks.Skip) -> None:
+        self.stop_fireworks()
+
+    def check_action(self, action: str, parameters: tuple) -> Optional[bool]:
+        # During the fireworks no binding runs: a key only skips the show.
+        if getattr(self, "_fx_timer", None) is not None:
+            return False
+        return True
 
     # -- the view ----------------------------------------------------------
 
@@ -940,7 +1087,7 @@ class GameScreen(Screen):
             f"\n[b {ACCENT}]You won the match![/]" if place == 1
             else f"\n[b]You finished {ordinal(place)} of {len(players)}.[/b]"
         )
-        record_match(
+        first = record_match(
             {
                 "match_id": self.view.get("match_id"),
                 "place": place,
@@ -952,6 +1099,13 @@ class GameScreen(Screen):
                 "online": self.online,
             }
         )
+        record = self.history_record() if first else None
+        if record is not None:
+            append_history(record)
+        if self.review_record() is not None:
+            self.log_write("[dim]v reviews the match: every decision with your win chance.[/dim]")
+        if place == 1 and first:
+            self._celebrate(f"1st of {len(players)}   {self.view.get('hand_no', 0)} hands")
 
     def status_extra(self) -> str:
         return ""
@@ -962,16 +1116,33 @@ class GameScreen(Screen):
         view = self.view
         sb, bb = view.get("blinds", [0, 0])
         left = sum(1 for p in view["players"] if not p.get("out"))
-        parts = [f"[b {ACCENT}]POKER[/]", f"Hand {view.get('hand_no', 0)}", f"Blinds {sb}/{bb}"]
+        head = Text.from_markup(f" [b {ACCENT}]POKER[/]")
+        head.append(f"  Hand {view.get('hand_no', 0)}  Blinds {sb}/{bb}", "dim")
         up = view.get("level_up_in")
         if up and not view.get("finished"):
-            parts.append(f"up in {up} hand{'s' if up != 1 else ''}")
-        parts.append(f"{left} of {len(view['players'])} left")
+            head.append(f", up in {up} hand{'s' if up != 1 else ''}", "dim")
+        seed = self.match_seed()
+        if seed:
+            head.append(f"  Match #{seed}", "dim")
+        right = Text()
         extra = self.status_extra()
         if extra:
-            parts.append(extra)
-        self.query_one("#statusbar", Static).update(" " + "  [dim]·[/dim]  ".join(parts))
-        self.query_one("#table", Static).update(render_table(view, self.size.width))
+            right.append_text(Text.from_markup(extra))
+            right.append("   ")
+        right.append(f"{left} of {len(view['players'])} left", "dim")
+        right.append("   Hints ", "dim")
+        right.append(str(self._hints), "bold")
+        right.append(" ")
+        width = self.size.width or 80
+        pad = max(1, width - head.cell_len - right.cell_len)
+        self.query_one("#statusbar", Static).update(head + Text(" " * pad) + right)
+        table = render_table(view, width)
+        # The action line and the footer must always show: without the room
+        # for the card art the table draws compact.
+        room = self.size.height - 8
+        if self.size.height and table.plain.count("\n") > room:
+            table = render_table(view, width, compact=True)
+        self.query_one("#table", Static).update(table)
         self._refresh_actions()
 
     def on_resize(self, event) -> None:
@@ -988,7 +1159,7 @@ class GameScreen(Screen):
             verb = "Raise to" if legal["current_bet"] else "Bet"
             prompt.update(
                 f"[b {ACCENT}]{verb} {self._raise:,}[/]  [dim]min {legal['min_raise_to']:,}"
-                f" · max {legal['max_raise_to']:,} · arrows change the amount[/dim]"
+                f", max {legal['max_raise_to']:,}, arrows change the amount[/dim]"
             )
             bar.set_segments(
                 [
@@ -1002,7 +1173,7 @@ class GameScreen(Screen):
             chips = view["players"][self.me]["chips"]
             prompt.update(
                 f"[b {ACCENT}]YOUR TURN[/]"
-                + (f"  [dim]{to_call:,} to call · pot {legal['pot']:,}[/dim]" if to_call else "")
+                + (f"  [dim]{to_call:,} to call, pot {legal['pot']:,}[/dim]" if to_call else "")
             )
             segments = []
             if to_call:
@@ -1143,7 +1314,8 @@ class GameScreen(Screen):
             "allin": self.action_allin, "confirm": self.action_confirm,
             "cancel": self.action_back, "skip": self.skip_pause, "cmd": self.action_command,
             "help": self.action_help, "menu": self.action_to_menu, "quit": self.action_quit_app,
-            "new": self.action_new_match,
+            "new": self.action_new_match, "hint": self.action_hint,
+            "review": self.action_review,
         }
         if action in simple:
             simple[action]()
@@ -1190,8 +1362,12 @@ class GameScreen(Screen):
                 self.log_write(f"Speed: {args[0].lower()}.")
             else:
                 self.log_write(f"Usage: /speed {'|'.join(SPEEDS)}")
-        elif cmd in ("help", "h", "?"):
+        elif cmd in ("help", "?"):
             self.action_help()
+        elif cmd in ("hint", "h"):
+            self.action_hint()
+        elif cmd in ("review", "v"):
+            self.action_review()
         elif cmd == "rules":
             app.push_screen(TextPage("How to play", RULES_TEXT))
         elif cmd == "stats":
@@ -1218,12 +1394,27 @@ class LocalGameScreen(GameScreen):
 
     allow_skip = True
 
-    def __init__(self, table: Table, resumed: bool = False) -> None:
+    def __init__(self, table: Table, resumed: bool = False, settings: Optional[dict] = None,
+                 hints: int = 0) -> None:
         super().__init__()
         self.table = table
         self._resumed = resumed
         self._driving = False
         self._skip = asyncio.Event()
+        # The settings this match was dealt with, as in games.jsonl.
+        self.match_settings = dict(settings or M.match_settings(load_settings()))
+        self._hints = hints
+        self._last_input = time.monotonic()
+
+    def match_seed(self) -> Optional[int]:
+        return self.table.seed
+
+    def review_record(self) -> Optional[dict]:
+        return M.make_record(self.table, M.to_saved(self.match_settings), online=self.online,
+                             hints=self._hints)
+
+    def history_record(self) -> Optional[dict]:
+        return self.review_record()
 
     def on_mount(self) -> None:
         super().on_mount()
@@ -1244,7 +1435,8 @@ class LocalGameScreen(GameScreen):
         if self.table.finished:
             clear_saved_game()
         else:
-            save_game_snapshot({"table": self.table.to_dict(), "finished": False})
+            save_game_snapshot({"table": self.table.to_dict(), "finished": False,
+                                "settings": self.match_settings, "hints": self._hints})
 
     def _sync(self) -> None:
         lines = self.table.drain_events()
@@ -1309,9 +1501,7 @@ class LocalGameScreen(GameScreen):
                     await self._pause(think)
                     if table.to_act != idx or table.pending:
                         continue
-                    kind, amount = decide(table, idx, self._bot_level(idx))
-                    if not table.act(idx, kind, amount):
-                        table.act(idx, "call") or table.act(idx, "fold")
+                    bot_play(table, idx, self._bot_level(idx))
                     self._sync()
                 elif actor == "away":
                     waited = 0.0
@@ -1335,7 +1525,13 @@ class LocalGameScreen(GameScreen):
         return 0.0
 
     def submit(self, kind: str, amount: int = 0) -> None:
-        if self.table.act(0, kind, amount):
+        table = self.table
+        now = time.monotonic()
+        # Play time without the idle stretches: a pause counts at most 2 minutes.
+        table.elapsed += min(now - self._last_input, 120.0)
+        self._last_input = now
+        if table.act(0, kind, amount):
+            table.log.append(M.log_entry(table.elapsed, kind, amount))
             self._sync()
             self.kick()
 
@@ -1372,9 +1568,11 @@ class PokerApp(App):
     #menu-version { color: ansi_bright_black; margin-top: 1; margin-bottom: 1; }
     AsciiMenu { width: auto; height: auto; padding-left: 4; }
     #menu-info { height: 2; margin-top: 1; padding-left: 4; }
-    #menu-footer { color: ansi_bright_black; }
+    #menu-footer { color: ansi_bright_black; width: auto; }
 
     /* Game */
+    GameScreen { layers: default fx; }
+    Fireworks { layer: fx; width: 100%; height: 100%; display: none; }
     #statusbar { height: 1; }
     #table { height: auto; margin-top: 1; }
     #log {
@@ -1465,9 +1663,33 @@ class PokerApp(App):
 
     def start_local(self, seed: Optional[int] = None) -> None:
         settings = load_settings()
+        ms = M.match_settings(settings)
+        snapshot = load_game_snapshot()
+        if snapshot and not snapshot.get("finished"):
+            try:
+                old = Table.from_dict(snapshot["table"])
+            except (KeyError, TypeError, ValueError):
+                old = None
+            if old is not None and seed is not None and old.seed == seed \
+                    and snapshot.get("settings") == ms:
+                # The same match number again (a battle, a restarted
+                # terminal): carry on, do not deal it anew.
+                self.continue_local()
+                return
+            if old is not None and old.log:
+                # Walking away from a match counts as a loss, and it stays
+                # in the history like every other match.
+                old_ms = snapshot.get("settings") or ms
+                append_history(M.make_record(old, M.to_saved(old_ms), abandoned=True,
+                                             hints=int(snapshot.get("hints") or 0)))
+                record_match({"match_id": old.match_id, "place": None, "won": False,
+                              "players": len(old.players), "hands": old.hand_no,
+                              "abandoned": True, "online": False})
+            clear_saved_game()
         name = net.player_name() or "You"
+        seed = seed if seed is not None else M.new_seed()
         table = new_table(name, settings, host_color=net.player_color(), seed=seed)
-        self.push_screen(LocalGameScreen(table))
+        self.push_screen(LocalGameScreen(table, settings=ms))
 
     def continue_local(self) -> None:
         snapshot = load_game_snapshot()
@@ -1479,7 +1701,30 @@ class PokerApp(App):
             clear_saved_game()
             self.notify("The saved match could not be read.", severity="warning")
             return
-        self.push_screen(LocalGameScreen(table, resumed=True))
+        self.push_screen(LocalGameScreen(table, resumed=True, settings=snapshot.get("settings"),
+                                         hints=int(snapshot.get("hints") or 0)))
+
+    def show_review(self, record: Optional[dict] = None) -> None:
+        """The review of a match (default: the last one in the history)."""
+        if record is None:
+            history = [r for r in load_history() if r.get("log") and not r.get("online")]
+            if not history:
+                self.notify("No match to review yet.", timeout=4)
+                return
+            record = history[-1]
+        self.notify("Replaying the match...", timeout=2)
+        self._review_worker(record)
+
+    @work(thread=True, exclusive=True, group="review")
+    def _review_worker(self, record: dict) -> None:
+        lines = M.review(record, name=net.player_name() or "You")
+        title = f"Review of match #{record.get('seed')}"
+        self.call_from_thread(self._show_page, title, "\n".join(lines))
+
+    def _show_page(self, title: str, body: str) -> None:
+        # Built here, on the app's own loop: a Screen made in a worker
+        # thread has no event loop on Python 3.9.
+        self.push_screen(TextPage(title, body))
 
     # -- online ------------------------------------------------------------
 
@@ -1518,7 +1763,8 @@ class PokerApp(App):
 
     async def _online_entry(self) -> None:
         """CLI-driven online start: --host CODE / --join CODE."""
-        role, code, autostart, expect = (tuple(self.online or ()) + ("", "", False, []))[:4]
+        role, code, autostart, expect, seed = (tuple(self.online or ()) + ("", "", False, [], None))[:5]
+        self._host_seed = seed
         if role == "join":
             self.push_screen(JoinLobbyScreen(prefill=code, auto=True))
             return
@@ -1541,7 +1787,8 @@ class PokerApp(App):
         for name, color in expect[: server.max_remote]:
             server.seats.append(net.Seat(uuid=f"expect:{name}", name=name, color=color))
             remotes.append((name, color))
-        table = new_table(server.host_name, load_settings(), remotes, net.player_color())
+        table = new_table(server.host_name, load_settings(), remotes, net.player_color(),
+                          seed=getattr(self, "_host_seed", None) or M.new_seed())
         uuids = {i + 1: seat.uuid for i, seat in enumerate(server.seats)}
         await self._open_server(server, code)
         self.push_screen(OnlineHostScreen(table, server, uuids, hold=bool(remotes)))
@@ -1649,7 +1896,7 @@ class HostLobbyScreen(Screen):
         self._fixed_room = (room or "").upper() or None
 
     def compose(self) -> ComposeResult:
-        yield Static(" Host online game  ·  [b]you are in the lobby[/b]", id="page-title", markup=True)
+        yield Static(" Host online game   [b]you are in the lobby[/b]", id="page-title", markup=True)
         with Vertical(id="lobby-box"):
             yield Static("Your name:", classes="lobby-label")
             yield Input(value=net.player_name() or "Host", id="lobby-name")
@@ -1796,7 +2043,7 @@ class HostLobbyScreen(Screen):
         self._started = True
         self.server.started = True
         remotes = [(seat.name, seat.color) for seat in self.server.seats]
-        table = new_table(name, load_settings(), remotes, net.player_color())
+        table = new_table(name, load_settings(), remotes, net.player_color(), seed=M.new_seed())
         uuids = {i + 1: seat.uuid for i, seat in enumerate(self.server.seats)}
         app = self.app
         app.pop_screen()

@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.1.0
+
+- Match numbers: `--seed N` with the same settings deals the same match,
+  bots included, and a saved match with that number carries on.
+- Every match is kept in `games.jsonl` (also one you walk away from, which
+  counts as a loss), and `poker --verify` replays a line of it.
+- Review: every decision of a match with your win chance, the price of a
+  call, where it went wrong and tips (`v`, or "Review last match").
+- Hints (`h`): your win chance, what a call costs and what to do.
+- Fireworks when you win a match (menu: Win animation).
+- Statistics show the top-three rate and win streaks.
+- `--blinds fast|normal|slow`; `--stack` takes 1000, 1500 or 3000.
+- On a small terminal (80x24) the table draws compact, so the actions always
+  show. Five bots sit 3 + 2 instead of 4 + 1.
+- A main and a side pot for the same player read as one win.
+- House style: no middots, no yellow player color, cyan for a win.
+
 ## v1.0.0
 
 - No-Limit Texas Hold'em as a sit-and-go at one table of 2 to 6 players:

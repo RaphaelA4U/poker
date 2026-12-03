@@ -70,8 +70,15 @@ class Table:
         self.players = players
         self.hands_per_level = max(1, int(hands_per_level))
         self.levels = [tuple(lv) for lv in (levels or BLIND_LEVELS)]
-        # Dealing uses the OS random generator; a seed makes it reproducible.
+        # A seed makes the whole match reproducible: the deck and the button
+        # come from `rng`, every bot decision from `bot_rng`. Same seed, same
+        # settings and the same actions of the person = the same match, which
+        # is what the history, the review and `poker --verify` rely on.
+        self.seed = seed
         self.rng: Any = random.Random(seed) if seed is not None else random.SystemRandom()
+        self.bot_rng = random.Random(seed * 7919 + 17) if seed is not None else random.Random()
+        self.log: list[str] = []   # the person's actions in seat 0: "@12.3 raise 240"
+        self.elapsed = 0.0         # seconds of play, idle stretches capped
         self.match_id = uuid.uuid4().hex[:12]
         self.button = -1
         self.sb_idx = -1
@@ -392,7 +399,8 @@ class Table:
             p = self.players[i]
             self.say(f"{p.name} shows {' '.join(p.cards)}: {hand_name(scores[i])}.")
         self.results = []
-        for pot in self.pots():
+        pots = self.pots()
+        for k, pot in enumerate(pots):
             best = max(scores[i] for i in pot["eligible"])
             winners = [i for i in pot["eligible"] if scores[i] == best]
             # Odd chips go to the first winners left of the button.
@@ -408,7 +416,10 @@ class Table:
             )
             names = " and ".join(self.players[i].name for i in winners)
             verb = "split" if len(winners) > 1 else "wins"
-            self.say(f"{names} {verb} {chips_text(pot['amount'])} with {hand_name(best)}.")
+            what = chips_text(pot["amount"])
+            if len(pots) > 1:
+                what = ("the main pot of " if k == 0 else "a side pot of ") + what
+            self.say(f"{names} {verb} {what} with {hand_name(best)}.")
         for p in self.players:
             p.bet, p.total = 0, 0
         self.current_bet = 0
@@ -507,12 +518,22 @@ class Table:
             "results": [dict(r) for r in self.results], "finished": self.finished,
             "biggest_pot": {str(k): v for k, v in self.biggest_pot.items()},
             "start_chips": list(self._start_chips),
+            "seed": self.seed,
+            "rng": _rng_state(self.rng),
+            "bot_rng": _rng_state(self.bot_rng),
+            "log": list(self.log),
+            "elapsed": round(self.elapsed, 1),
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> "Table":
         players = [Player(**p) for p in data["players"]]
-        table = cls(players, hands_per_level=data.get("hands_per_level", 8), levels=data.get("levels"))
+        table = cls(players, hands_per_level=data.get("hands_per_level", 8), levels=data.get("levels"),
+                    seed=data.get("seed"))
+        _set_rng_state(table.rng, data.get("rng"))
+        _set_rng_state(table.bot_rng, data.get("bot_rng"))
+        table.log = [str(x) for x in data.get("log") or []]
+        table.elapsed = float(data.get("elapsed") or 0)
         table.match_id = data.get("match_id", table.match_id)
         for key in ("button", "sb_idx", "bb_idx", "hand_no", "level", "street", "current_bet",
                     "min_raise", "to_act", "pending", "reveal", "finished"):
@@ -525,3 +546,21 @@ class Table:
         table.biggest_pot = {int(k): int(v) for k, v in (data.get("biggest_pot") or {}).items()}
         table._start_chips = list(data.get("start_chips") or [p.chips for p in players])
         return table
+
+
+def _rng_state(rng: Any) -> Optional[list]:
+    """A Random's state as JSON (None for the OS generator, which has none)."""
+    try:
+        version, internal, gauss = rng.getstate()
+    except (AttributeError, NotImplementedError):
+        return None
+    return [version, list(internal), gauss]
+
+
+def _set_rng_state(rng: Any, state: Optional[list]) -> None:
+    if not state or not hasattr(rng, "setstate"):
+        return
+    try:
+        rng.setstate((state[0], tuple(state[1]), state[2]))
+    except (NotImplementedError, TypeError, ValueError, IndexError):
+        pass

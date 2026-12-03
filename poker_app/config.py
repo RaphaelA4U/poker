@@ -21,6 +21,7 @@ SETTINGS_FILE = CONFIG_DIR / "settings.json"
 STATS_FILE = CONFIG_DIR / "stats.json"
 SAVE_FILE = CONFIG_DIR / "saved_game.json"
 ONLINE_SAVE_FILE = CONFIG_DIR / "saved_online.json"
+HISTORY_FILE = CONFIG_DIR / "games.jsonl"   # every match ever played, one line each
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "table_size": 6,            # seats; bots fill the ones without a person
@@ -28,6 +29,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "stack": 1500,              # starting chips
     "blinds": "normal",         # how fast the blinds go up
     "speed": "normal",          # slow | normal | fast | instant
+    "fireworks": True,          # the win animation
     "last_seen_version": None,  # for the what's-new message after updates
 }
 
@@ -115,6 +117,42 @@ def record_match(entry: dict[str, Any]) -> bool:
     return True
 
 
+def append_history(record: dict[str, Any]) -> None:
+    """One line per match in games.jsonl (finished or abandoned), with the
+    seed, the settings and the log: enough to replay and review it."""
+    try:
+        HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with HISTORY_FILE.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+
+
+def load_history() -> list[dict[str, Any]]:
+    try:
+        lines = HISTORY_FILE.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict):
+            out.append(rec)
+    return out
+
+
+def _streaks(games: list[dict[str, Any]]) -> tuple[int, int]:
+    """Current and best run of won matches (an abandoned match ends a run)."""
+    best = run = 0
+    for g in games:
+        run = run + 1 if g.get("won") else 0
+        best = max(best, run)
+    return run, best
+
+
 def stats_summary() -> list[str]:
     games = load_stats()["games"]
     if not games:
@@ -128,6 +166,13 @@ def stats_summary() -> list[str]:
     ]
     if places:
         lines.append(f"  Average place   {sum(places) / len(places):.1f}")
+        money = sum(1 for p in places if p <= 3)
+        lines.append(f"  Top three       {money} ({100 * money / n:.0f}%)")
+    run, best = _streaks(games)
+    lines.append(f"  Win streak      {run} now, best {best}")
+    abandoned = sum(1 for g in games if g.get("abandoned"))
+    if abandoned:
+        lines.append(f"  Abandoned       {abandoned} (count as lost)")
     pots = [g.get("best_pot", 0) for g in games]
     if any(pots):
         lines.append(f"  Biggest pot won {max(pots):,}")
@@ -148,8 +193,8 @@ def stats_summary() -> list[str]:
     lines += ["", "[b]Last matches[/b]"]
     for g in games[-8:][::-1]:
         place = g.get("place")
+        what = "abandoned" if g.get("abandoned") else f"place {place} of {g.get('players', '?')}"
         lines.append(
-            f"  {str(g.get('date', ''))[:10]}  place {place} of {g.get('players', '?')}"
-            f"  after {g.get('hands', '?')} hands"
+            f"  {str(g.get('date', ''))[:10]}  {what}  after {g.get('hands', '?')} hands"
         )
     return lines

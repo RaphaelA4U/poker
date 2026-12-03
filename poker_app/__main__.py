@@ -31,8 +31,19 @@ def main() -> None:
     parser.add_argument(
         "--level", metavar="L", help="bot difficulty: easy|medium|hard|mixed"
     )
-    parser.add_argument("--stack", type=int, metavar="CHIPS", help="starting chips per player")
-    parser.add_argument("--seed", type=int, metavar="S", help="seed for the deck")
+    parser.add_argument("--stack", type=int, metavar="CHIPS", choices=[1000, 1500, 3000],
+                        help="starting chips per player: 1000, 1500 or 3000")
+    parser.add_argument("--blinds", metavar="SPEED", choices=["fast", "normal", "slow"],
+                        help="how fast the blinds go up: fast, normal or slow")
+    parser.add_argument(
+        "--seed", type=int, metavar="N",
+        help="play match number N (1-999999): the same number and settings is the same "
+        "match, cards and bots included; a saved match with that number resumes",
+    )
+    parser.add_argument(
+        "--verify", action="store_true",
+        help="read one games.jsonl line on stdin, replay it and print the result as JSON",
+    )
     parser.add_argument(
         "--name", metavar="NAME", help="set your player name (saved in the active profile)"
     )
@@ -59,6 +70,15 @@ def main() -> None:
         "seat right away, so the match starts without a lobby",
     )
     args = parser.parse_args()
+
+    if args.verify:
+        # Before anything else: no update check, no files, no UI, no network.
+        from .match import verify_main
+
+        raise SystemExit(verify_main())
+
+    if args.seed is not None and not 1 <= args.seed <= 999999:
+        parser.error("--seed must be between 1 and 999999")
 
     if args.profile:
         os.environ["POKER_PROFILE"] = args.profile
@@ -107,7 +127,10 @@ def main() -> None:
         settings["difficulty"] = level
         changed = True
     if args.stack is not None:
-        settings["stack"] = max(200, min(100000, args.stack))
+        settings["stack"] = args.stack
+        changed = True
+    if args.blinds:
+        settings["blinds"] = args.blinds
         changed = True
     if changed:
         config.save_settings(settings)
@@ -128,11 +151,11 @@ def main() -> None:
                 continue
             name, _, color = entry.partition(":")
             expect.append((name.strip()[:16], color.strip()))
-        online = (role, code, bool(args.autostart), expect)
+        online = (role, code, bool(args.autostart), expect, args.seed)
 
     start_new = bool(
         args.new or args.seats is not None or args.level or args.stack is not None
-        or args.seed is not None
+        or args.blinds or args.seed is not None
     ) and online is None
 
     from .ui.app import run

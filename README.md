@@ -48,14 +48,36 @@ Everything can be clicked, and has a key:
 | `left`/`right`, `down`/`up` | one or five big blinds less or more |
 | `1` `2` `3` `4` | minimum, half the pot, the pot, all-in |
 | `space` / `enter` | deal on right away instead of waiting out the pause |
+| `h` | a hint: your win chance, the price of a call and what to do |
+| `v` | review the match so far, decision by decision |
 | `/` | command bar |
 | `?` / `F1` | help |
 | `esc` | menu (the match is saved), `ctrl+q` quit |
 
-Commands: `/fold` `/check` `/call` `/raise 250` `/allin` `/speed` `/help`
+Commands: `/fold` `/check` `/call` `/raise 250` `/allin` `/hint` `/review` `/speed` `/help`
 `/rules` `/stats` `/version` `/update` `/restart` `/menu` `/quit`.
 
 "How to play" in the menu explains Texas Hold'em in one page.
+
+## Match numbers, history and the review
+
+Every match has a number (shown in the status bar). `poker --seed N` with the
+same settings deals exactly the same match, bots included: they decide with
+a generator that comes from the number too. Starting a number that is saved
+and unfinished carries on with it.
+
+Every match is one line in `~/.config/poker/games.jsonl`: the number, the
+settings, the result and every action of yours with its time. Walking away
+from a match keeps it there and counts as a loss. "Review last match" in the
+menu (or `v` during a match) replays it and shows every decision with your
+win chance at that moment, the price of a call, the hands where it went
+wrong and tips. `poker --verify` reads such a line on stdin, replays it and
+prints the result as JSON, the contract of the
+[games](https://github.com/RaphaelA4U/games) library for history and
+leaderboards. The score of a match is the place first, then for a win the
+fewest hands and otherwise the most hands survived.
+
+Win a match and fireworks go off (menu: Win animation); any key skips them.
 
 ## Bots
 
@@ -97,6 +119,8 @@ Test on one machine with `poker --profile second` for the second instance.
 ```
 poker --new                         a match with your saved settings
 poker --seats 4 --level hard        table size and bot level
+poker --stack 3000 --blinds slow    starting chips (1000/1500/3000), blind speed
+poker --seed 4242                   match number 4242 (same number, same match)
 poker --host ABC234                 host with a fixed room code (lobby)
 poker --join ABC234                 join right away
 poker --host ABC234 --autostart --expect Ann,Bob
@@ -121,6 +145,8 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 - `poker_app/game.py`: the rules engine (blinds, betting rounds, side pots,
   showdown, the per-player view). No UI, no network.
 - `poker_app/bots.py`: the bots.
+- `poker_app/match.py`: building a table, the games.jsonl record, the replay,
+  `--verify`, hints and the review (no UI, no network).
 - `poker_app/net.py`: host and client, taken from yahtzee; the one change
   is that the host sends a view per seat instead of one state for all.
 - `poker_app/ui/app.py`: the Textual app.

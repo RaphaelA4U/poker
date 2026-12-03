@@ -61,12 +61,14 @@ from .. import match as M
 from ..match import PLAYER_COLOR_POOL, new_table
 from ..update import REPO_DIR, check_and_update
 from . import fireworks as fx
+from . import table_art as art
 from .fireworks import FX_DT, Fireworks
 
 ACCENT = "#875fff"   # Claude-style purple, leaning slightly blue
 RED = "#ff5f5f"      # hearts and diamonds
 GOOD = "#4dd0e1"     # cyan: a win, as in the other games
 HINT = "#ff9e3d"     # orange: a hint
+FELT = "#3fa66b"     # the table's edge
 CHIP_COLORS = ["#ff5f5f", "#5fb0ff", "#a3e635", "#e6e6e6"]   # casino chips: red, blue, green, white
 SUIT = {"s": "♠", "h": "♥", "d": "♦", "c": "♣"}
 SEAT_W = 28          # a seat with its chip stack
@@ -74,13 +76,19 @@ SEAT_W_COMPACT = 25  # a seat in two lines, no art
 LABEL_W = 15   # the menu's label column: "Win animation" plus room, one constant for width and drawing
 OFFLINE_GRACE = 20.0  # seconds a disconnected player gets before check/fold
 
-LOGO = r"""
- ____   ___  _  _______ ____
-|  _ \ / _ \| |/ / ____|  _ \
-| |_) | | | | ' /|  _| | |_) |
-|  __/| |_| | . \| |___|  _ <
-|_|    \___/|_|\_\_____|_| \_\
-""".strip("\n")
+LOGO = """\
+                    █████
+                   ░░███
+ ████████   ██████  ░███ █████  ██████  ████████
+░░███░░███ ███░░███ ░███░░███  ███░░███░░███░░███
+ ░███ ░███░███ ░███ ░██████░  ░███████  ░███ ░░░
+ ░███ ░███░███ ░███ ░███░░███ ░███░░░   ░███
+ ░███████ ░░██████  ████ █████░░██████  █████
+ ░███░░░   ░░░░░░  ░░░░ ░░░░░  ░░░░░░  ░░░░░
+ ░███
+ █████
+░░░░░
+"""
 
 
 # ---------------------------------------------------------------------------
@@ -102,18 +110,14 @@ def _card_style(card: str, dim: bool = False) -> str:
 
 
 def small_card(card: str, dim: bool = False) -> list[Text]:
-    edge = "dim" if dim or card == HIDDEN else ""
-    if card == HIDDEN:
-        return [Text(".---.", edge), Text("|░░░|", edge), Text("'---'", edge)]
-    mid = Text("|", edge)
-    mid.append(f"{_rank(card) + SUIT[card[1]]:<3}", _card_style(card, dim))
-    mid.append("|", edge)
-    return [Text(".---.", edge), mid, Text("'---'", edge)]
+    """A white card, 5 wide and 3 high (a blue back when hidden)."""
+    return art.card_lines(card, big=False, dim=dim)
 
 
 def big_card(card: Optional[str], dim: bool = False) -> list[Text]:
-    if card is None:
-        return [Text(". - - .", "dim")] + [Text("       ")] * 3 + [Text("' - - '", "dim")]
+    if card is None:   # an empty place on the board, drawn as solitaire draws its slots
+        return [Text(".-----.", "dim")] + [Text(":     :", "dim")] * 3 + [Text("'-----'", "dim")]
+    return art.card_lines(card, big=True, dim=dim)
     edge = "dim" if dim else ""
     if card == HIDDEN:
         row = Text("|░░░░░|", "dim")
@@ -137,16 +141,9 @@ def big_card(card: Optional[str], dim: bool = False) -> list[Text]:
 
 
 def chip_stack(n: int, color: str, height: int) -> list[Text]:
-    """A side view of n chips, bottom-aligned in `height` lines:
-        ___
-       (___)
-       (___)"""
-    n = max(0, min(n, height - 1))
-    if n == 0:
-        return [Text("     ")] * height
-    lines = [Text("     ")] * (height - n - 1) + [Text(" ___ ", color)]
-    lines += [Text("(___)", f"bold {color}")] * n
-    return lines
+    """n casino chips seen from the side, bottom-aligned in `height` lines,
+    in the chip color closest to `color`."""
+    return art.stack_lines(max(0, min(n, height)), art._chip_of(color), height)
 
 
 def chip_pile(stacks: list[tuple[int, str]], height: int) -> list[Text]:
@@ -328,7 +325,113 @@ def merged_results(view: dict) -> list[Text]:
     return out
 
 
-def render_table(view: dict, width: int, compact: bool = False) -> Text:
+def felt(content: list[Text]) -> list[Text]:
+    """The board on an oval table:
+          .-----------.
+         /  content    \
+        |   content     |
+         \  content    /
+          '-----------'
+    Content keeps one column in every row, slanted or straight."""
+    width = max((line.cell_len for line in content), default=0)
+    k = width + 2
+    edge = f"bold {FELT}"
+
+    def row(left: str, line: Text, right: str, pad: int) -> Text:
+        out = Text(no_wrap=True)
+        out.append(left, edge)
+        out.append(" " * pad)
+        body = line.copy()
+        body.pad_right(width - body.cell_len)
+        out.append_text(body)
+        out.append(" " * pad)
+        out.append(right, edge)
+        return out
+
+    lines = [Text("  ." + "-" * k + ".  ", edge)]
+    for r, line in enumerate(content):
+        if r == 0:
+            lines.append(row(" /", line, "\\ ", 2))
+        elif r == len(content) - 1:
+            lines.append(row(" \\", line, "/ ", 2))
+        else:
+            lines.append(row("|", line, "|", 3))
+    lines.append(Text("  '" + "-" * k + "'  ", edge))
+    return lines
+
+
+def _steady(lines: list[Text], width: int) -> list[Text]:
+    """Pad a column to a fixed width, so a centered block does not shift
+    each time its text gets longer or shorter."""
+    out = []
+    for line in lines:
+        line = line.copy()
+        line.pad_right(max(0, width - line.cell_len))
+        out.append(line)
+    return out
+
+
+def render_arena(view: dict, width: int) -> Optional[list[Text]]:
+    """The players around a felt table (None when the screen is too narrow)."""
+    players = view["players"]
+    me = view.get("you")
+
+    def seat_text(idx: int):
+        p = players[idx]
+        turn = view.get("to_act") == idx
+        color = player_color(view, idx)
+        head = Text(no_wrap=True)
+        head.append("> " if turn else "  ", f"bold {ACCENT}")
+        head.append(p["name"], f"bold {color}" + (" underline" if turn else ""))
+        tags = " ".join(t for t in _tags(view, idx).split() if t != "D")
+        if tags:
+            head.append(f" {tags}", "bold")
+        if p.get("is_bot"):
+            head.append(" bot", "dim")
+        return head, Text("") + _status(view, idx), color
+
+    def you_text():
+        p = players[me]
+        turn = view.get("to_act") == me
+        color = player_color(view, me)
+        head = Text(no_wrap=True)
+        head.append("> " if turn else "  ", f"bold {ACCENT}")
+        head.append(p["name"], f"bold {color}")
+        head.append("  (you)", "dim")
+        tags = " ".join(t for t in _tags(view, me).split() if t != "D")
+        if tags:
+            head.append(f"  {tags}", "bold")
+        board = list(view.get("board") or [])
+        hole = p.get("cards") or []
+        holding = describe(hole, board) if hole and not p.get("folded") and not p.get("out") else ""
+        lines = [
+            head,
+            Text(f"  Chips  {p['chips']:,}", "bold"),
+            Text(""),
+            Text(f"  You have {holding}" if holding else "", "dim"),
+            Text("  ") + _status(view, me, me=True),
+        ]
+        return lines, color
+
+    return art.render_arena(view, width, seat_text, you_text, merged_results(view))
+
+
+def center_block(lines: list[Text], width: int) -> list[Text]:
+    """Shift a block of lines to the middle, as one piece."""
+    widest = max((line.cell_len for line in lines), default=0)
+    pad = max(0, (width - widest) // 2)
+    return [Text(" " * pad) + line if line.cell_len else line for line in lines]
+
+
+def render_table(view: dict, width: int, compact: bool = False, arena: bool = True) -> Text:
+    if arena and not compact:
+        lines = render_arena(view, width)
+        if lines is not None:
+            out = Text(no_wrap=True)
+            for line in lines:
+                out.append_text(line)
+                out.append("\n")
+            return out
     players = view["players"]
     n = len(players)
     me = view.get("you")
@@ -342,7 +445,7 @@ def render_table(view: dict, width: int, compact: bool = False) -> Text:
     for start in range(0, len(blocks), per_row):
         if start and not compact:
             lines.append(Text(""))
-        lines += hjoin(blocks[start:start + per_row], gap=1)
+        lines += center_block(hjoin(blocks[start:start + per_row], gap=1), width)
     lines.append(Text(""))
 
     board = list(view.get("board") or [])
@@ -353,16 +456,20 @@ def render_table(view: dict, width: int, compact: bool = False) -> Text:
     ]
     if compact:
         slots = [small_card(c) for c in board] + [
-            [Text(". . .", "dim"), Text("     "), Text("' ' '", "dim")]] * (5 - len(board))
-        lines += hjoin([[Text(" ")] * 3] + slots + [[Text(" ")] * 3, info + [Text("")]], gap=1)
+            [Text(".---.", "dim"), Text(":   :", "dim"), Text("'---'", "dim")]] * (5 - len(board))
+        lines += center_block(hjoin(slots + [[Text(" ")] * 3, info + [Text("")]], gap=1), width)
     else:
         slots = [big_card(c) for c in board] + [big_card(None)] * (5 - len(board))
-        lines += hjoin([[Text("  ")] * 5] + slots + [[Text(" ")] * 2, pot_pile(view, 5),
-                                                     [Text("")] * 3 + info], gap=1)
+        pot = hjoin([pot_pile(view, 5), [Text("")] * 3 + info], gap=1)
+        pot = [line.copy() for line in pot]
+        for line in pot:
+            line.pad_right(27 - line.cell_len)   # room for a big pot, so the table keeps its size
+        lines += center_block(felt(hjoin(slots + [[Text(" ")] * 5, pot], gap=1)), width)
 
-    result_lines = merged_results(view)
+    result_lines = [Text(line.plain.strip(), line.style) for line in merged_results(view)]
     room = 2 if compact else 3
-    lines += result_lines[:room] + [Text("")] * (room - min(room, len(result_lines)))
+    lines += [center_block([line], width)[0] for line in result_lines[:room]]
+    lines += [Text("")] * (room - min(room, len(result_lines)))
 
     if me is not None:
         p = players[me]
@@ -375,7 +482,7 @@ def render_table(view: dict, width: int, compact: bool = False) -> Text:
         if tags:
             head.append(f"  {tags}", "bold")
         card = small_card if compact else big_card
-        empty = (lambda: [Text(". . .", "dim"), Text("     "), Text("' ' '", "dim")]) if compact \
+        empty = (lambda: [Text(".---.", "dim"), Text(":   :", "dim"), Text("'---'", "dim")]) if compact \
             else (lambda: big_card(None))
         if p.get("out"):
             cards = hjoin([empty(), empty()], gap=1)
@@ -394,7 +501,7 @@ def render_table(view: dict, width: int, compact: bool = False) -> Text:
             status = _status(view, me, me=True)
             side = [head, chips, Text(f"  {holding}", "dim") if holding and not status.plain
                     else Text("  ") + status]
-            lines += hjoin([[Text(" ")] * 3, cards, side], gap=1)
+            lines += center_block(hjoin([cards, _steady(side, 34)], gap=1), width)
         else:
             side = [
                 head,
@@ -405,7 +512,8 @@ def render_table(view: dict, width: int, compact: bool = False) -> Text:
             ]
             mine = chip_stack(_stack_size(p["chips"], _average_stack(view), 4),
                               player_color(view, me), 5) if not p.get("out") else [Text("")] * 5
-            lines += hjoin([[Text("  ")] * 5, cards, [Text(" ")] * 5, mine, side], gap=1)
+            lines += center_block(hjoin([cards, [Text(" ")] * 5, mine, _steady(side, 34)], gap=1),
+                                  width)
     out = Text(no_wrap=True)
     for line in lines:
         out.append_text(line)
@@ -806,13 +914,24 @@ def _index(choices: list, value, default: int = 0) -> int:
     return next((i for i, (_, v) in enumerate(choices) if v == value), default)
 
 
+def menu_logo() -> Text:
+    """The logo between stacks of chips that stand on its baseline."""
+    logo = [Text(line) for line in LOGO.split("\n")]
+    base = 8                                  # "poker" stands on line 8, the p hangs below
+    below = [Text("")] * (len(logo) - base)
+    left = chip_pile([(5, CHIP_COLORS[0]), (3, CHIP_COLORS[1])], base) + below
+    right = chip_pile([(4, CHIP_COLORS[2]), (6, CHIP_COLORS[3])], base) + below
+    out = Text(no_wrap=True)
+    for k, line in enumerate(hjoin([left, logo, right], gap=3)):
+        if k:
+            out.append("\n")
+        out.append_text(line)
+    return out
+
+
 def menu_art() -> list[Text]:
-    """A royal flush between stacks of chips, for the menu header."""
-    height = 5
-    cards = [[Text("")] * 2 + small_card(c) for c in ("Ts", "Js", "Qs", "Ks", "As")]
-    left = chip_pile([(4, CHIP_COLORS[0]), (2, CHIP_COLORS[1])], height)
-    right = chip_pile([(3, CHIP_COLORS[2]), (4, CHIP_COLORS[3])], height)
-    return hjoin([left, [Text("")] * height] + cards + [[Text("")] * height, right], gap=1)
+    """A royal flush, for the menu header when there is room."""
+    return hjoin([small_card(c) for c in ("Ts", "Js", "Qs", "Ks", "As")], gap=1)
 
 
 class MenuScreen(Screen):
@@ -860,7 +979,7 @@ class MenuScreen(Screen):
             with Vertical(id="menu-box"):
                 # Every part centered on its own: the menu reads as one column.
                 with Center(classes="menu-row"):
-                    yield Static(LOGO, id="menu-logo")
+                    yield Static(menu_logo(), id="menu-logo")
                 with Center(classes="menu-row"):
                     yield Static("P O K E R", id="menu-logo-small")
                 with Center(classes="menu-row"):
@@ -894,12 +1013,20 @@ class MenuScreen(Screen):
     def _fit_art(self) -> None:
         """Shrink the header art on short terminals so the menu always fits."""
         height = self.size.height
-        self.query_one("#menu-cards", Static).display = height >= 40
-        big = height >= 34
+        menu = self.query_one(AsciiMenu)
+        items = len(menu.visible_items())
+        gaps = sum(1 for k, i in enumerate(menu.visible_items()) if k and i.gap_before)
+        need = items + 3 + 1                    # the menu, its info lines, the footer
+        version = height >= need + 3
+        need += 3 if version else 0
+        logo_h = LOGO.count("\n") + 1
+        big = height >= need + gaps + logo_h + 2
+        need += gaps + logo_h + 2 if big else 2
+        cards = big and height >= need + 4
+        self.query_one("#menu-cards", Static).display = cards
         self.query_one("#menu-logo", Static).display = big
         self.query_one("#menu-logo-small", Static).display = not big
-        self.query_one("#menu-version", Static).display = height >= 30
-        menu = self.query_one(AsciiMenu)
+        self.query_one("#menu-version", Static).display = version
         if menu.gaps != big:
             menu.gaps = big
             menu.refresh(layout=True)
@@ -1175,9 +1302,9 @@ class GameScreen(Screen):
         ranked = sorted(
             (p for p in players if p.get("place")), key=lambda p: p["place"]
         )
-        self.log_write("\n[b]Final standings[/b]")
-        for p in ranked:
-            self.log_write(f"  {ordinal(p['place']):>4}  {p['name']}")
+        # One line, so the whole standing stays in view above the actions.
+        standing = "   ".join(f"{p['place']}. {p['name']}" for p in ranked)
+        self.log_write(f"\n[b]Final standings[/b]  {standing}")
         me = self.me
         if me is None or not players[me].get("place"):
             return
@@ -1237,8 +1364,11 @@ class GameScreen(Screen):
         self.query_one("#statusbar", Static).update(head + Text(" " * pad) + right)
         table = render_table(view, width)
         # The action line and the footer must always show: without the room
-        # for the card art the table draws compact.
+        # for the table picture the seats stack in rows, and without room
+        # for any card art the table draws compact.
         room = self.size.height - 9   # statusbar, margins, two log lines, the gap, prompt, actions, footer
+        if self.size.height and table.plain.count("\n") > room:
+            table = render_table(view, width, arena=False)
         if self.size.height and table.plain.count("\n") > room:
             table = render_table(view, width, compact=True)
         self.query_one("#table", Static).update(table)
@@ -1663,9 +1793,9 @@ class PokerApp(App):
     #menu-box {
         width: 100%; height: auto; max-height: 100%; overflow-y: auto; scrollbar-size-vertical: 0;
     }
-    #menu-logo { width: auto; color: $accent; }
+    #menu-logo { width: auto; }
     #menu-logo-small { width: auto; text-style: bold; color: $accent; margin-bottom: 1; }
-    #menu-cards { width: auto; height: 5; margin-top: 1; }
+    #menu-cards { width: auto; height: 3; margin-top: 1; }
     #menu-version { width: auto; color: ansi_bright_black; margin-top: 1; margin-bottom: 1; }
     AsciiMenu { width: auto; height: auto; }
     #menu-info { width: 100%; height: 2; margin-top: 1; text-align: center; }

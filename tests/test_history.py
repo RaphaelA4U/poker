@@ -297,6 +297,12 @@ def test_chips_on_the_table():
     table = M.new_table("You", SETTINGS, seed=9)
     table.start_hand()
     view = table.view(0)
-    plain = ui.render_table(view, 140).plain
-    assert "(___)" in plain
-    assert "(___)" not in ui.render_table(view, 80, compact=True).plain
+    # A full table at 120 columns: the felt, striped chips, white cards.
+    arena = ui.render_arena(view, 120)
+    assert arena is not None and len(arena) <= 26
+    plain = "\n".join(line.plain for line in arena)
+    assert "▄▄▄▄▄" in plain and "POT" in plain
+    assert all(line.cell_len <= 120 for line in arena)
+    # Too narrow for the felt: the seats stack in rows above the board.
+    assert ui.render_arena(view, 100) is None
+    assert "Pot" in ui.render_table(view, 100).plain

@@ -16,9 +16,15 @@
   show. Five bots sit 3 + 2 instead of 4 + 1.
 - A main and a side pot for the same player read as one win.
 - House style: no middots, no yellow player color, cyan for a win.
-- A new look: the menu is centered and in groups, with a royal flush between
-  stacks of chips. At the table every player has a stack of chips in their
-  own color, and the pot is a pile that grows with the bets.
+- A real poker table. The players sit around a green felt with a wooden rail,
+  bets lie as chips on the felt in front of each player, the dealer button
+  moves round, the cards are white with blue backs, and the chips are striped
+  casino chips: a stack per player that grows and shrinks, and a pot in the
+  middle. A narrower screen gets the seats in rows above the board, a small
+  one the compact table.
+- The logo is in the letters of the other terminal games, between stacks of
+  chips, and the menu is centered and in groups.
+- The final standings fit on one line, so they stay in view.
 - A blank line between the match log and the lines at the bottom.
 
 ## v1.0.0

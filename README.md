@@ -3,8 +3,9 @@
 No-Limit Texas Hold'em in your terminal, in the same style as
 [yahtzee](https://github.com/RaphaelA4U/yahtzee),
 [solitaire](https://github.com/RaphaelA4U/solitaire) and
-[sudoku](https://github.com/RaphaelA4U/sudoku): your terminal's own colors,
-everything in ASCII, no buttons and no dialogs. Fully playable with
+[sudoku](https://github.com/RaphaelA4U/sudoku): no buttons and no dialogs,
+and the table drawn in the terminal itself: a green felt with a wooden rail,
+white cards and striped casino chips. Fully playable with
 **mouse**, **keyboard** and **slash commands**, against bots or online with
 friends. Bots fill every seat without a person.
 

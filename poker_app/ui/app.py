@@ -1302,9 +1302,10 @@ class GameScreen(Screen):
         ranked = sorted(
             (p for p in players if p.get("place")), key=lambda p: p["place"]
         )
-        # One line, so the whole standing stays in view above the actions.
+        # The places on one line of their own under the heading: short enough to
+        # stay whole next to the table, and still in view above the actions.
         standing = "   ".join(f"{p['place']}. {p['name']}" for p in ranked)
-        self.log_write(f"\n[b]Final standings[/b]  {standing}")
+        self.log_write(f"\n[b]Final standings[/b]\n{standing}")
         me = self.me
         if me is None or not players[me].get("place"):
             return

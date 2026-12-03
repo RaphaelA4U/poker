@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.1.1
+
+- The final standings get a line of their own under the heading, so a full
+  table no longer breaks a place in two.
+
 ## v1.1.0
 
 - Match numbers: `--seed N` with the same settings deals the same match,

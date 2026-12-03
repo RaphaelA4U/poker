@@ -69,7 +69,7 @@ RED = "#ff5f5f"      # hearts and diamonds
 GOOD = "#4dd0e1"     # cyan: a win, as in the other games
 HINT = "#ff9e3d"     # orange: a hint
 FELT = "#3fa66b"     # the table's edge
-CHIP_COLORS = ["#ff5f5f", "#5fb0ff", "#a3e635", "#e6e6e6"]   # casino chips: red, blue, green, white
+CHIP_COLORS = ["#ff5f5f", "#5fb0ff", "#a3e635", ""]   # chips: red, blue, green, the terminal's own color
 SUIT = {"s": "♠", "h": "♥", "d": "♦", "c": "♣"}
 SEAT_W = 28          # a seat with its chip stack
 SEAT_W_COMPACT = 25  # a seat in two lines, no art
@@ -110,7 +110,7 @@ def _card_style(card: str, dim: bool = False) -> str:
 
 
 def small_card(card: str, dim: bool = False) -> list[Text]:
-    """A white card, 5 wide and 3 high (a blue back when hidden)."""
+    """A card 5 wide and 3 high (a back with a pattern when hidden)."""
     return art.card_lines(card, big=False, dim=dim)
 
 
@@ -118,26 +118,6 @@ def big_card(card: Optional[str], dim: bool = False) -> list[Text]:
     if card is None:   # an empty place on the board, drawn as solitaire draws its slots
         return [Text(".-----.", "dim")] + [Text(":     :", "dim")] * 3 + [Text("'-----'", "dim")]
     return art.card_lines(card, big=True, dim=dim)
-    edge = "dim" if dim else ""
-    if card == HIDDEN:
-        row = Text("|░░░░░|", "dim")
-        return [Text(".-----.", "dim"), row, row, row, Text("'-----'", "dim")]
-    style = _card_style(card, dim)
-    rank, suit = _rank(card), SUIT[card[1]]
-
-    def row(inner: str) -> Text:
-        line = Text("|", edge)
-        line.append(inner, style)
-        line.append("|", edge)
-        return line
-
-    return [
-        Text(".-----.", edge),
-        row(f"{rank:<2}   "),
-        row(f"  {suit}  "),
-        row(f"   {rank:>2}"),
-        Text("'-----'", edge),
-    ]
 
 
 def chip_stack(n: int, color: str, height: int) -> list[Text]:
@@ -919,8 +899,8 @@ def menu_logo() -> Text:
     logo = [Text(line) for line in LOGO.split("\n")]
     base = 8                                  # "poker" stands on line 8, the p hangs below
     below = [Text("")] * (len(logo) - base)
-    left = chip_pile([(5, CHIP_COLORS[0]), (3, CHIP_COLORS[1])], base) + below
-    right = chip_pile([(4, CHIP_COLORS[2]), (6, CHIP_COLORS[3])], base) + below
+    left = chip_pile([(4, CHIP_COLORS[0]), (2, CHIP_COLORS[1])], base) + below
+    right = chip_pile([(3, CHIP_COLORS[2]), (5, CHIP_COLORS[3])], base) + below
     out = Text(no_wrap=True)
     for k, line in enumerate(hjoin([left, logo, right], gap=3)):
         if k:

@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.1.2
+
+- The table in the style of the other terminal games: an oval in green lines,
+  cards drawn as solitaire draws them, and nothing with a background, so it
+  reads on a light terminal too. The striped casino chips stay, as colored
+  characters, and so do the bets in front of the players and the dealer button.
+
 ## v1.1.1
 
 - The final standings get a line of their own under the heading, so a full

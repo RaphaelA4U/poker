@@ -1,9 +1,11 @@
-"""The poker table as a picture: a green felt with a wooden rail, white
-cards, striped casino chips and the players around the table.
+"""The poker table as a picture, in the style of the other terminal games:
+ASCII lines in the terminal's own colors, nothing with a background.
 
-Everything is drawn on a small canvas of cells (character, colors, bold) and
-turned into rich Text lines, so the felt can sit under the cards and the
-chips. Outside the felt nothing has a background: the terminal shows through.
+The players sit around an oval table drawn in green lines, the board lies in
+the middle as solitaire draws its cards, bets lie in front of the players as
+chips, the dealer button moves round, and every stack is a little pile of
+chips seen from the side with the stripes of a casino chip. Everything is drawn on a small canvas of cells and
+turned into rich Text lines.
 """
 
 from __future__ import annotations
@@ -17,28 +19,20 @@ from ..cards import HIDDEN
 
 SUIT = {"s": "♠", "h": "♥", "d": "♦", "c": "♣"}
 
-FELT = "#1d6b42"        # the cloth
-FELT_SPOT = "#258050"   # a printed place for a card on the cloth
-FELT_INK = "#a9d8bc"    # quiet text on the cloth
-RAIL = "#6b4226"        # the wooden edge
-RAIL_EDGE = "#8a5a36"
-CARD = "#f3efe6"        # a card's face
-CARD_DIM = "#8f8c86"    # a folded card
-INK = "#1c1c1c"         # black on a card
-RED_INK = "#d0302f"     # red on a card
-BACK = "#2f55b0"        # a card's back
-BACK_PATTERN = "#6d8fe0"
+TABLE = "#3fa66b"       # the table's edge, the green of a poker table
+QUIET = "#8a8a8a"       # empty places, a folded hand, the street
+RED = "#ff5f5f"         # hearts and diamonds, as in the other games
+BACK = "#5fb0ff"        # the pattern on a card's back
 WIN = "#4dd0e1"         # cyan: a win, as in the other games
 
-# Casino chips: (body, stripes on the edge), in the house colors.
+# Casino chips: (body, stripes on the edge). "" is the terminal's own color,
+# so a white chip is white on a dark terminal and dark on a light one.
 CHIPS = [
-    ("#d63a3a", "#f3efe6"),   # red
-    ("#3a7bd5", "#f3efe6"),   # blue
-    ("#2a2a2a", "#f3efe6"),   # black
-    ("#e9e6df", "#3a7bd5"),   # white with blue stripes
-    ("#2fa36b", "#f3efe6"),   # green
+    ("#ff5f5f", ""),          # red
+    ("#5fb0ff", ""),          # blue
+    ("#a3e635", ""),          # green
+    ("", "#5fb0ff"),          # white with blue stripes
 ]
-
 
 class Canvas:
     """Cells of (char, fg, bg, bold); drawn on, then read out as Text."""
@@ -149,56 +143,54 @@ def _rank(card: str) -> str:
 
 
 def _ink(card: str) -> str:
-    return RED_INK if card[1] in "hd" else INK
+    return RED if card[1] in "hd" else ""
 
 
 # -- cards -----------------------------------------------------------------------
 
 
 def draw_big_card(cv: Canvas, x: int, y: int, card: Optional[str], dim: bool = False) -> None:
-    """A card 7 wide and 5 high: half rows on top and bottom round it off."""
-    if card is None:   # a printed place on the cloth
-        cv.put(x, y, "▄" * 7, FELT_SPOT)
-        cv.fill(x, y + 1, 7, 3, FELT_SPOT)
-        cv.put(x, y + 4, "▀" * 7, FELT_SPOT)
+    """A card 7 wide and 5 high, drawn as solitaire draws its cards."""
+    if card is None:   # an empty place on the board
+        draw_big_card_outline(cv, x, y)
         return
-    face = CARD_DIM if dim else CARD
-    cv.put(x, y, "▄" * 7, face)
-    cv.put(x, y + 4, "▀" * 7, face)
+    edge = QUIET if dim else ""
+    cv.put(x, y, ".-----.", edge)
+    cv.put(x, y + 4, "'-----'", edge)
+    for r in range(1, 4):
+        cv.put(x, y + r, "|", edge)
+        cv.put(x + 6, y + r, "|", edge)
     if card == HIDDEN:
         for r in range(1, 4):
-            cv.put(x, y + r, " ", "", face)
-            cv.put(x + 1, y + r, "░░░░░", BACK_PATTERN, BACK)
-            cv.put(x + 6, y + r, " ", "", face)
+            cv.put(x + 1, y + r, "░░░░░", QUIET if dim else BACK)
         return
-    ink = "#55524d" if dim else _ink(card)
+    ink = QUIET if dim else _ink(card)
     rank, suit = _rank(card), SUIT[card[1]]
-    cv.put(x, y + 1, f" {rank:<2}    ", ink, face, True)
-    cv.put(x, y + 2, f"   {suit}   ", ink, face, True)
-    cv.put(x, y + 3, f"    {rank:>2} ", ink, face, True)
+    cv.put(x + 1, y + 1, f"{rank:<2}   ", ink, None, not dim)
+    cv.put(x + 1, y + 2, f"  {suit}  ", ink, None, not dim)
+    cv.put(x + 1, y + 3, f"   {rank:>2}", ink, None, not dim)
 
 
 def draw_small_card(cv: Canvas, x: int, y: int, card: Optional[str], dim: bool = False) -> None:
-    """A card 5 wide and 3 high: rank and suit on one white line."""
+    """A card 5 wide and 3 high: rank and suit on one line."""
     if card is None:
-        cv.put(x, y, "▄" * 5, FELT_SPOT)
-        cv.put(x, y + 1, " " * 5, "", FELT_SPOT)
-        cv.put(x, y + 2, "▀" * 5, FELT_SPOT)
+        cv.put(x, y, ".---.", QUIET)
+        cv.put(x, y + 1, ":   :", QUIET)
+        cv.put(x, y + 2, "'---'", QUIET)
         return
-    face = CARD_DIM if dim else CARD
-    cv.put(x, y, "▄" * 5, face)
-    cv.put(x, y + 2, "▀" * 5, face)
+    edge = QUIET if dim else ""
+    cv.put(x, y, ".---.", edge)
+    cv.put(x, y + 2, "'---'", edge)
+    cv.put(x, y + 1, "|", edge)
+    cv.put(x + 4, y + 1, "|", edge)
     if card == HIDDEN:
-        cv.put(x, y + 1, " ", "", face)
-        cv.put(x + 1, y + 1, "░░░", BACK_PATTERN, BACK)
-        cv.put(x + 4, y + 1, " ", "", face)
+        cv.put(x + 1, y + 1, "░░░", QUIET if dim else BACK)
         return
-    ink = "#55524d" if dim else _ink(card)
-    cv.put(x, y + 1, f" {_rank(card) + SUIT[card[1]]:<4}", ink, face, True)
+    cv.put(x + 1, y + 1, f"{_rank(card) + SUIT[card[1]]:<3}", QUIET if dim else _ink(card), None, not dim)
 
 
 def card_lines(card: Optional[str], big: bool, dim: bool = False) -> list[Text]:
-    """A card as Text lines, for layouts that are not on the felt."""
+    """A card as Text lines, for layouts that are not the full table."""
     w, h = (7, 5) if big else (5, 3)
     cv = Canvas(w, h)
     (draw_big_card if big else draw_small_card)(cv, 0, 0, card, dim)
@@ -213,16 +205,16 @@ def card_lines(card: Optional[str], big: bool, dim: bool = False) -> list[Text]:
 
 def draw_stack(cv: Canvas, x: int, bottom: int, n: int, chip: int) -> None:
     """n chips seen from the side, the lowest on row `bottom`: every chip is a
-    lower half block, so the thin gap above it shows, and the edge carries
-    the stripes of a casino chip."""
+    lower half block, so a thin gap shows between them, and the edge carries
+    the stripes of a casino chip. Only the characters have a color."""
     body, stripe = CHIPS[chip % len(CHIPS)]
     for k in range(n):
-        y = bottom - k
         for i, fg in enumerate((body, stripe, body, stripe, body)):
-            cv.put(x + i, y, "▄", fg)
+            cv.put(x + i, bottom - k, "▄", fg)
 
 
 def stack_lines(n: int, chip: int, height: int) -> list[Text]:
+    """A stack bottom-aligned in `height` lines."""
     cv = Canvas(5, height)
     draw_stack(cv, 0, height - 1, min(n, height), chip)
     lines = cv.lines()
@@ -248,13 +240,10 @@ def chips_for(amount: int, unit: int, most: int) -> list[tuple[int, int]]:
 
 
 def bet_marker(amount: int, unit: int) -> list[tuple[str, str, str]]:
-    """A bet on the cloth: a few chips seen from above, then the amount."""
+    """A bet in front of a player: a few chips seen from above, then the amount."""
     count = max(1, min(4, round(amount / max(1, unit))))
-    out = []
-    for k in range(count):
-        body, _ = CHIPS[k % len(CHIPS)]
-        out.append(("●", body, FELT))
-    out.append((f" {amount:,}", "#ffffff", FELT))
+    out = [("●", CHIPS[k % len(CHIPS)][0], "") for k in range(count)]
+    out.append((f" {amount:,}", "", ""))
     return out
 
 
@@ -273,27 +262,21 @@ def stadium_inset(r: int, h: int) -> int:
 
 
 def draw_felt(cv: Canvas, x: int, y: int, w: int, h: int) -> None:
-    """A rounded table: wooden rail around green cloth."""
-    for r in range(h):
-        ins = stadium_inset(r, h)
-        left, right = x + ins, x + w - ins
-        if r == 0:
-            cv.put(left, y, "▄" * (right - left), RAIL_EDGE)
-        elif r == h - 1:
-            cv.put(left, y + r, "▀" * (right - left), RAIL_EDGE)
-        else:
-            cv.put(left, y + r, " " * (right - left), "", RAIL)
-            rail = 2 if 1 < r < h - 2 else 1
-            inner_l = left + rail
-            inner_r = right - rail
-            if r in (1, h - 2):
-                ins2 = stadium_inset(r + (1 if r == 1 else -1), h)
-                inner_l, inner_r = x + ins2 + 2, x + w - ins2 - 2
-                cv.put(left, y + r, " " * (right - left), "", RAIL)
-                cv.put(inner_l, y + r, "▄" * (inner_r - inner_l) if r == 1 else
-                       "▀" * (inner_r - inner_l), FELT, RAIL)
-                continue
-            cv.put(inner_l, y + r, " " * (inner_r - inner_l), "", FELT)
+    """The edge of an oval table in green lines; inside, the terminal shows."""
+    g = TABLE
+    cv.put(x + 5, y, "." + "-" * (w - 12) + ".", g)
+    cv.put(x + 2, y + 1, ".-'", g)
+    cv.put(x + w - 5, y + 1, "'-.", g)
+    cv.put(x + 1, y + 2, "/", g)
+    cv.put(x + w - 2, y + 2, "\\", g)
+    for r in range(3, h - 3):
+        cv.put(x, y + r, "|", g)
+        cv.put(x + w - 1, y + r, "|", g)
+    cv.put(x + 1, y + h - 3, "\\", g)
+    cv.put(x + w - 2, y + h - 3, "/", g)
+    cv.put(x + 2, y + h - 2, "'-.", g)
+    cv.put(x + w - 5, y + h - 2, ".-'", g)
+    cv.put(x + 5, y + h - 1, "'" + "-" * (w - 12) + "'", g)
 
 
 def positions(n_opp: int) -> list[str]:
@@ -359,7 +342,7 @@ def render_arena(view: dict, width: int, seat_text: Callable, you_text: Callable
         for k, card in enumerate(cards):
             draw_small_card(cv, cx + k * 6, sy + 1, card)
         stack_x = cx + (12 if cards else 0)
-        n_chips = stack_size(p["chips"], 3)
+        n_chips = stack_size(p["chips"], 3)   # at most the height of a card
         draw_stack(cv, stack_x, sy + 3, n_chips, _chip_of(color))
         cv.put(stack_x + 6, sy + 3, f"{p['chips']:,}", "", None, True)
         cv.put_text(sx + 2, sy + 4, status)
@@ -403,10 +386,10 @@ def render_arena(view: dict, width: int, seat_text: Callable, you_text: Callable
         stacks = chips_for(pot, max(1.0, average / 5), 3)[:2]
         for k, (count, chip) in enumerate(stacks):
             draw_stack(cv, px + k * 6, by + 4, count, chip)
-        cv.put(px, by, "POT", FELT_INK, None, True)
-        cv.put(px + 4, by, f"{pot:,}", "#ffffff", None, True)
+        cv.put(px, by, "POT", QUIET, None, True)
+        cv.put(px + 4, by, f"{pot:,}", "", None, True)
     if street != "idle":
-        cv.put(px, by + 1 if not pot else by + 1, street.capitalize(), FELT_INK)
+        cv.put(px, by + 1 if not pot else by + 1, street.capitalize(), QUIET)
     result_row = fy + FELT_H - 3
     if results:
         # On the cloth, under the board; "(2 pots)" is detail the log keeps.
@@ -432,7 +415,7 @@ def render_arena(view: dict, width: int, seat_text: Callable, you_text: Callable
             x += len(t)
         if idx == button and street != "idle" or idx == button and results:
             dx = x + 1 if marker else (bx_ if side == "left" else bx_ - 3)
-            cv.put(dx, by_, " D ", INK, CARD, True)
+            cv.put(dx, by_, "(D)", "", None, True)
 
     # You, below the table.
     if me is not None:
@@ -458,10 +441,11 @@ def render_arena(view: dict, width: int, seat_text: Callable, you_text: Callable
 
 
 def draw_big_card_outline(cv: Canvas, x: int, y: int) -> None:
-    cv.put(x, y, ".-----.", "#5a5a5a")
+    """An empty place for a card, as solitaire draws its slots."""
+    cv.put(x, y, ".-----.", QUIET)
     for r in range(1, 4):
-        cv.put(x, y + r, ":     :", "#5a5a5a")
-    cv.put(x, y + 4, "'-----'", "#5a5a5a")
+        cv.put(x, y + r, ":     :", QUIET)
+    cv.put(x, y + 4, "'-----'", QUIET)
 
 
 def _fit(line: Text, width: int) -> Text:
@@ -480,9 +464,11 @@ def _chip_of(color: str) -> int:
     try:
         r, g, b = (int(color.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
     except ValueError:
-        return 3
+        return len(CHIPS) - 1
     best, chip = None, 0
     for k, (body, _) in enumerate(CHIPS):
+        if not body:
+            continue
         br, bg_, bb = (int(body.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
         d = (r - br) ** 2 + (g - bg_) ** 2 + (b - bb) ** 2
         if best is None or d < best:

@@ -16,6 +16,10 @@
   show. Five bots sit 3 + 2 instead of 4 + 1.
 - A main and a side pot for the same player read as one win.
 - House style: no middots, no yellow player color, cyan for a win.
+- A new look: the menu is centered and in groups, with a royal flush between
+  stacks of chips. At the table every player has a stack of chips in their
+  own color, and the pot is a pile that grows with the bets.
+- A blank line between the match log and the lines at the bottom.
 
 ## v1.0.0
 

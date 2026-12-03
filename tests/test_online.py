@@ -69,7 +69,9 @@ async def test_each_seat_gets_only_its_own_cards():
         assert state["players"][1]["cards"] == table.players[1].cards
         assert state["players"][0]["cards"] == ["??", "??"]
         assert state["players"][2]["cards"] == ["??", "??"]
-        wire = repr(state)
+        # The match id is random hex and can hold "2c" or "9d" by chance:
+        # look for the other seats' cards everywhere but there.
+        wire = repr({k: v for k, v in state.items() if k != "match_id"})
         for other in (0, 2):
             for card in table.players[other].cards:
                 assert card not in wire

@@ -67,8 +67,10 @@ ACCENT = "#875fff"   # Claude-style purple, leaning slightly blue
 RED = "#ff5f5f"      # hearts and diamonds
 GOOD = "#4dd0e1"     # cyan: a win, as in the other games
 HINT = "#ff9e3d"     # orange: a hint
+CHIP_COLORS = ["#ff5f5f", "#5fb0ff", "#a3e635", "#e6e6e6"]   # casino chips: red, blue, green, white
 SUIT = {"s": "♠", "h": "♥", "d": "♦", "c": "♣"}
-SEAT_W = 25
+SEAT_W = 28          # a seat with its chip stack
+SEAT_W_COMPACT = 25  # a seat in two lines, no art
 LABEL_W = 15   # the menu's label column: "Win animation" plus room, one constant for width and drawing
 OFFLINE_GRACE = 20.0  # seconds a disconnected player gets before check/fold
 
@@ -132,6 +134,56 @@ def big_card(card: Optional[str], dim: bool = False) -> list[Text]:
         row(f"   {rank:>2}"),
         Text("'-----'", edge),
     ]
+
+
+def chip_stack(n: int, color: str, height: int) -> list[Text]:
+    """A side view of n chips, bottom-aligned in `height` lines:
+        ___
+       (___)
+       (___)"""
+    n = max(0, min(n, height - 1))
+    if n == 0:
+        return [Text("     ")] * height
+    lines = [Text("     ")] * (height - n - 1) + [Text(" ___ ", color)]
+    lines += [Text("(___)", f"bold {color}")] * n
+    return lines
+
+
+def chip_pile(stacks: list[tuple[int, str]], height: int) -> list[Text]:
+    """Several stacks side by side, each its own color."""
+    if not stacks:
+        return [Text("")] * height
+    return hjoin([chip_stack(n, c, height) for n, c in stacks], gap=0)
+
+
+def _stack_size(chips: int, average: float, most: int) -> int:
+    """How many chips to draw for a stack: the average stack is half the room."""
+    if chips <= 0 or average <= 0:
+        return 0
+    return max(1, min(most, round(chips / average * most / 2)))
+
+
+def _average_stack(view: dict) -> float:
+    players = view["players"]
+    alive = [p for p in players if not p.get("out")] or players
+    total = sum(p["chips"] + (p.get("bet") or 0) for p in players) + (view.get("pot") or 0)
+    return total / max(1, len(alive))
+
+
+def pot_pile(view: dict, height: int) -> list[Text]:
+    """The pot as a few stacks of mixed chips, growing with the pot."""
+    pot = view.get("pot") or 0
+    if not pot:
+        return [Text("")] * height
+    room = height - 1
+    chips = max(1, min(3 * room, round(pot / max(1.0, _average_stack(view)) * 2 * room)))
+    stacks, k = [], 0
+    while chips > 0 and k < 3:
+        take = min(room, chips if k == 2 else max(1, -(-chips // (3 - k))))
+        stacks.append((take, CHIP_COLORS[k % len(CHIP_COLORS)]))
+        chips -= take
+        k += 1
+    return chip_pile(sorted(stacks, key=lambda s: -s[0]), height)
 
 
 def hjoin(blocks: list[list[Text]], gap: int = 1) -> list[Text]:
@@ -206,16 +258,17 @@ def seat_block(view: dict, idx: int) -> list[Text]:
     if p.get("out"):
         body = [Text(""), Text("  ") + _status(view, idx), Text("")]
         return [_fit(line, SEAT_W) for line in [head] + body + [Text("")]]
-    if p["cards"]:
-        cards = hjoin([small_card(c) for c in p["cards"]], gap=1)
-    else:
-        cards = [Text(" " * 11)] * 3
-    side = [
-        Text(f"{p['chips']:,}", "bold"),
-        Text(f"bet {p['bet']:,}" if p.get("bet") else ""),
+    stack = chip_stack(_stack_size(p["chips"], _average_stack(view), 2),
+                       color if color.startswith("#") else "white", 3)
+    side = [   # the count beside the bottom chip, a bet just above it
         Text(""),
+        Text(f"bet {p['bet']:,}" if p.get("bet") else "", "dim"),
+        Text(f"{p['chips']:,}", "bold"),
     ]
-    body = hjoin([[Text("  ")] * 3, cards, side], gap=1)
+    # Cards first; a seat without cards (folded, between hands) keeps its
+    # chips next to its name instead of floating after an empty gap.
+    cards = [hjoin([small_card(c) for c in p["cards"]], gap=1)] if p["cards"] else []
+    body = hjoin([[Text("  ")] * 3] + cards + [stack, side], gap=1)
     foot = Text("  ") + _status(view, idx)
     return [_fit(line, SEAT_W) for line in [head] + body + [foot]]
 
@@ -235,7 +288,7 @@ def seat_compact(view: dict, idx: int) -> list[Text]:
     line = Text("  ", no_wrap=True)
     if p.get("out"):
         line.append_text(_status(view, idx))
-        return [head, _fit(line, SEAT_W)]
+        return [head, _fit(line, SEAT_W_COMPACT)]
     for k, card in enumerate(p["cards"] or []):
         if k:
             line.append(" ")
@@ -249,7 +302,7 @@ def seat_compact(view: dict, idx: int) -> list[Text]:
     elif status.plain:
         line.append(" ")
         line.append_text(status)
-    return [head, _fit(line, SEAT_W)]
+    return [head, _fit(line, SEAT_W_COMPACT)]
 
 
 def merged_results(view: dict) -> list[Text]:
@@ -281,7 +334,8 @@ def render_table(view: dict, width: int, compact: bool = False) -> Text:
     me = view.get("you")
     order = [(me + 1 + k) % n for k in range(n - 1)] if me is not None else list(range(n))
     blocks = [(seat_compact if compact else seat_block)(view, i) for i in order]
-    fits = max(1, (max(width, SEAT_W) + 1) // (SEAT_W + 1))
+    seat_w = SEAT_W_COMPACT if compact else SEAT_W
+    fits = max(1, (max(width, seat_w) + 1) // (seat_w + 1))
     rows = -(-len(blocks) // fits)
     per_row = -(-len(blocks) // rows) if blocks else 1   # 5 seats: 3 + 2, not 4 + 1
     lines: list[Text] = []
@@ -303,7 +357,8 @@ def render_table(view: dict, width: int, compact: bool = False) -> Text:
         lines += hjoin([[Text(" ")] * 3] + slots + [[Text(" ")] * 3, info + [Text("")]], gap=1)
     else:
         slots = [big_card(c) for c in board] + [big_card(None)] * (5 - len(board))
-        lines += hjoin([[Text("  ")] * 5] + slots + [[Text(" ")] * 5, [Text("")] + info], gap=1)
+        lines += hjoin([[Text("  ")] * 5] + slots + [[Text(" ")] * 2, pot_pile(view, 5),
+                                                     [Text("")] * 3 + info], gap=1)
 
     result_lines = merged_results(view)
     room = 2 if compact else 3
@@ -348,7 +403,9 @@ def render_table(view: dict, width: int, compact: bool = False) -> Text:
                 Text(f"  You have {holding}" if holding else "", "dim"),
                 Text("  ") + _status(view, me, me=True),
             ]
-            lines += hjoin([[Text("  ")] * 5, cards, side], gap=1)
+            mine = chip_stack(_stack_size(p["chips"], _average_stack(view), 4),
+                              player_color(view, me), 5) if not p.get("out") else [Text("")] * 5
+            lines += hjoin([[Text("  ")] * 5, cards, [Text(" ")] * 5, mine, side], gap=1)
     out = Text(no_wrap=True)
     for line in lines:
         out.append_text(line)
@@ -370,6 +427,7 @@ class MenuItem:
         self.choices = choices or []
         self.index = index
         self.visible = True
+        self.gap_before = False   # an empty line above: the menu reads in groups
 
     @property
     def value(self):
@@ -413,6 +471,7 @@ class AsciiMenu(Widget, can_focus=True):
     def __init__(self, items: list[MenuItem], id: Optional[str] = None) -> None:
         super().__init__(id=id)
         self.items = items
+        self.gaps = True   # off on short terminals, where every line counts
 
     def visible_items(self) -> list[MenuItem]:
         return [i for i in self.items if i.visible]
@@ -427,8 +486,17 @@ class AsciiMenu(Widget, can_focus=True):
                 width = max(width, 2 + len(item.label))
         return width + 1
 
+    def rows(self) -> list[Optional[int]]:
+        """Screen line -> index into visible_items (None on a gap line)."""
+        rows: list[Optional[int]] = []
+        for idx, item in enumerate(self.visible_items()):
+            if item.gap_before and rows and self.gaps:
+                rows.append(None)
+            rows.append(idx)
+        return rows
+
     def get_content_height(self, container, viewport, width) -> int:
-        return len(self.visible_items())
+        return len(self.rows())
 
     def item(self, item_id: str) -> MenuItem:
         return next(i for i in self.items if i.id == item_id)
@@ -445,7 +513,12 @@ class AsciiMenu(Widget, can_focus=True):
 
     def render(self) -> Text:
         out = Text(no_wrap=True)
-        for idx, item in enumerate(self.visible_items()):
+        vis = self.visible_items()
+        for idx in self.rows():
+            if idx is None:
+                out.append("\n")
+                continue
+            item = vis[idx]
             selected = idx == self.selected and self.has_focus
             hovered = idx == self.hovered
             style = f"bold {ACCENT}" if selected else ("bold" if hovered else "")
@@ -481,16 +554,19 @@ class AsciiMenu(Widget, can_focus=True):
         else:
             self.post_message(self.Activated(item.id))
 
+    def _row_at(self, y: int) -> Optional[int]:
+        rows = self.rows()
+        return rows[y] if 0 <= y < len(rows) else None
+
     def on_click(self, event: events.Click) -> None:
-        vis = self.visible_items()
-        if 0 <= event.y < len(vis):
+        idx = self._row_at(event.y)
+        if idx is not None:
             self.focus()
-            self.selected = event.y
+            self.selected = idx
             self.action_activate()
 
     def on_mouse_move(self, event: events.MouseMove) -> None:
-        vis = self.visible_items()
-        self.hovered = event.y if 0 <= event.y < len(vis) else None
+        self.hovered = self._row_at(event.y)
 
     def on_leave(self) -> None:
         self.hovered = None
@@ -730,6 +806,15 @@ def _index(choices: list, value, default: int = 0) -> int:
     return next((i for i, (_, v) in enumerate(choices) if v == value), default)
 
 
+def menu_art() -> list[Text]:
+    """A royal flush between stacks of chips, for the menu header."""
+    height = 5
+    cards = [[Text("")] * 2 + small_card(c) for c in ("Ts", "Js", "Qs", "Ks", "As")]
+    left = chip_pile([(4, CHIP_COLORS[0]), (2, CHIP_COLORS[1])], height)
+    right = chip_pile([(3, CHIP_COLORS[2]), (4, CHIP_COLORS[3])], height)
+    return hjoin([left, [Text("")] * height] + cards + [[Text("")] * height, right], gap=1)
+
+
 class MenuScreen(Screen):
     BINDINGS = [
         Binding("question_mark,f1", "help", "Help"),
@@ -765,28 +850,37 @@ class MenuScreen(Screen):
             MenuItem("stats", "Statistics"),
             MenuItem("quit", "Quit"),
         ]
+        for item in items:
+            item.gap_before = item.id in ("seats", "host", "rules")
         art = Text(no_wrap=True)
-        for line in hjoin([small_card(c) for c in ("As", "Kh", "Qd", "Jc", "Ts")], gap=1):
+        for line in menu_art():
             art.append_text(line)
             art.append("\n")
         with Center(id="menu-center"):
             with Vertical(id="menu-box"):
-                yield Static(LOGO, id="menu-logo")
-                yield Static("P O K E R", id="menu-logo-small")
-                yield Static(art, id="menu-cards")
-                yield Static(f"v{__version__}  Texas Hold'em", id="menu-version")
-                yield AsciiMenu(items, id="menu")
+                # Every part centered on its own: the menu reads as one column.
+                with Center(classes="menu-row"):
+                    yield Static(LOGO, id="menu-logo")
+                with Center(classes="menu-row"):
+                    yield Static("P O K E R", id="menu-logo-small")
+                with Center(classes="menu-row"):
+                    yield Static(art, id="menu-cards")
+                with Center(classes="menu-row"):
+                    yield Static(f"Texas Hold'em   v{__version__}", id="menu-version")
+                with Center(classes="menu-row"):
+                    yield AsciiMenu(items, id="menu")
                 yield Static("", id="menu-info", markup=True)
-                yield ActionBar(
-                    [
-                        ("↑↓ select", None),
-                        ("←→ change", None),
-                        ("enter confirm", "activate"),
-                        ("? help", "help"),
-                        ("q quit", "quit"),
-                    ],
-                    id="menu-footer",
-                )
+                with Center(classes="menu-row"):
+                    yield ActionBar(
+                        [
+                            ("↑↓ select", None),
+                            ("←→ change", None),
+                            ("enter confirm", "activate"),
+                            ("? help", "help"),
+                            ("q quit", "quit"),
+                        ],
+                        id="menu-footer",
+                    )
 
     def on_mount(self) -> None:
         self._refresh_items()
@@ -800,10 +894,15 @@ class MenuScreen(Screen):
     def _fit_art(self) -> None:
         """Shrink the header art on short terminals so the menu always fits."""
         height = self.size.height
-        self.query_one("#menu-cards", Static).display = height >= 34
-        big = height >= 28
+        self.query_one("#menu-cards", Static).display = height >= 40
+        big = height >= 34
         self.query_one("#menu-logo", Static).display = big
         self.query_one("#menu-logo-small", Static).display = not big
+        self.query_one("#menu-version", Static).display = height >= 30
+        menu = self.query_one(AsciiMenu)
+        if menu.gaps != big:
+            menu.gaps = big
+            menu.refresh(layout=True)
 
     def on_screen_resume(self) -> None:
         self._refresh_items()
@@ -1139,7 +1238,7 @@ class GameScreen(Screen):
         table = render_table(view, width)
         # The action line and the footer must always show: without the room
         # for the card art the table draws compact.
-        room = self.size.height - 8
+        room = self.size.height - 9   # statusbar, margins, two log lines, the gap, prompt, actions, footer
         if self.size.height and table.plain.count("\n") > room:
             table = render_table(view, width, compact=True)
         self.query_one("#table", Static).update(table)
@@ -1561,13 +1660,16 @@ class PokerApp(App):
 
     /* Menu */
     #menu-center { align: center middle; height: 1fr; }
-    #menu-box { width: auto; height: auto; max-height: 100%; overflow-y: auto; scrollbar-size-vertical: 0; }
+    #menu-box {
+        width: 100%; height: auto; max-height: 100%; overflow-y: auto; scrollbar-size-vertical: 0;
+    }
     #menu-logo { width: auto; color: $accent; }
-    #menu-logo-small { width: auto; text-style: bold; margin-bottom: 1; }
-    #menu-cards { width: auto; height: 3; margin-top: 1; }
-    #menu-version { color: ansi_bright_black; margin-top: 1; margin-bottom: 1; }
-    AsciiMenu { width: auto; height: auto; padding-left: 4; }
-    #menu-info { height: 2; margin-top: 1; padding-left: 4; }
+    #menu-logo-small { width: auto; text-style: bold; color: $accent; margin-bottom: 1; }
+    #menu-cards { width: auto; height: 5; margin-top: 1; }
+    #menu-version { width: auto; color: ansi_bright_black; margin-top: 1; margin-bottom: 1; }
+    AsciiMenu { width: auto; height: auto; }
+    #menu-info { width: 100%; height: 2; margin-top: 1; text-align: center; }
+    .menu-row { width: 100%; height: auto; }
     #menu-footer { color: ansi_bright_black; width: auto; }
 
     /* Game */
@@ -1576,7 +1678,7 @@ class PokerApp(App):
     #statusbar { height: 1; }
     #table { height: auto; margin-top: 1; }
     #log {
-        height: 1fr; min-height: 2; padding: 0 2; background: ansi_default;
+        height: 1fr; min-height: 2; padding: 0 2; margin-bottom: 1; background: ansi_default;
         scrollbar-size-vertical: 0;
     }
     #prompt { height: 1; padding-left: 1; }

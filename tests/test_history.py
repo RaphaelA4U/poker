@@ -276,3 +276,27 @@ def test_house_style_no_middots_and_no_yellow():
         assert "·" not in text and "—" not in text, path
         assert "yellow" not in text.lower(), path
     assert "#e6c85a" not in "".join(M.PLAYER_COLOR_POOL)
+
+
+@pytest.mark.asyncio
+async def test_menu_groups_with_gaps_only_when_there_is_room():
+    for size, gaps in (((140, 45), True), ((80, 24), False)):
+        app = PokerApp(no_update=True)
+        async with app.run_test(size=size) as pilot:
+            await pilot.pause()
+            menu = app.screen.query_one(AsciiMenu)
+            assert (None in menu.rows()) is gaps
+            # A click lands on the item drawn on that line, gaps or not.
+            line = menu.rows().index(menu.visible_items().index(menu.item("stats")))
+            await pilot.click(AsciiMenu, offset=(4, line))
+            await pilot.pause()
+            assert isinstance(app.screen, TextPage) and "Statistics" in app.screen.title_text
+
+
+def test_chips_on_the_table():
+    table = M.new_table("You", SETTINGS, seed=9)
+    table.start_hand()
+    view = table.view(0)
+    plain = ui.render_table(view, 140).plain
+    assert "(___)" in plain
+    assert "(___)" not in ui.render_table(view, 80, compact=True).plain
